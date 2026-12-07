@@ -15,7 +15,8 @@ metadata:
     app.kubernetes.io/component: migration
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 60
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 3600
   template:
     spec:
       automountServiceAccountToken: false

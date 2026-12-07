@@ -1,6 +1,8 @@
 image:
   repository: ""
   digest: ""
+  # Used when digest is empty, for CI-built tags. Production may pin a digest instead.
+  tag: ""
   pullSecrets: []
 
 nacos:
