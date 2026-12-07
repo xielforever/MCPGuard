@@ -70,6 +70,36 @@ func TestMetadataDSNFromNacos(t *testing.T) {
 	}
 }
 
+func TestMetadataDSNFromNacosDNSHost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/nacos/v3/auth/user/login":
+			_, _ = w.Write([]byte(`{"accessToken":"read-token","globalAdmin":false}`))
+		case "/nacos/v3/client/cs/config":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]string{"content": `{"host":"infra-core-postgres.infra.svc.cluster.local","username":"zhiqi","password":"secret"}`},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	setNacosMetadataEnv(t, server.URL)
+
+	dsn, err := loadMetadataDSN(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("PostgreSQL URL could not be parsed")
+	}
+	if parsed.Host != "infra-core-postgres.infra.svc.cluster.local:5432" || parsed.Path != "/zhiqi" {
+		t.Fatal("DNS host was not preserved")
+	}
+}
+
 func TestNacosMetadataFailsWithoutLeakingSecrets(t *testing.T) {
 	for _, scenario := range []struct {
 		name, login, config, want string
@@ -91,9 +121,9 @@ func TestNacosMetadataFailsWithoutLeakingSecrets(t *testing.T) {
 			want: "Nacos metadata configuration must be a JSON object",
 		},
 		{
-			name: "not an IP", login: `{"accessToken":"private-marker"}`,
-			config: `{"code":0,"data":{"content":"{\"host\":\"db\",\"username\":\"app\",\"password\":\"private-marker\"}"}}`,
-			want:   "Nacos metadata configuration requires host IP, username and password",
+			name: "invalid host", login: `{"accessToken":"private-marker"}`,
+			config: `{"code":0,"data":{"content":"{\"host\":\"bad host\",\"username\":\"app\",\"password\":\"private-marker\"}"}}`,
+			want:   "Nacos metadata configuration requires host, username and password",
 		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {

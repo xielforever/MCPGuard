@@ -4,7 +4,7 @@
 
 ## 配置占位文件
 
-将 [Helm 参数](examples/values-xyc.yaml)、[Nacos 正文](examples/metadata-pg.json) 和 [Secrets](examples/secrets-xyc.yaml) 复制到 Git 忽略的 `.dev/` 后编辑。示例中的 `REPLACE` 字段和 `192.0.2.0/24` 地址用于标示待填项。
+将 [Helm 参数](examples/values-xyc.yaml)、[Nacos 正文](examples/metadata-pg.json) 和 [Secrets](examples/secrets-xyc.yaml) 复制到 Git 忽略的 `.dev/` 后编辑。示例中的 `REPLACE` 字段用于标示待填项；Nacos 正文的 `host` 支持 IP 或集群内 DNS 名。
 
 | 位置 | 填写内容 |
 | --- | --- |
