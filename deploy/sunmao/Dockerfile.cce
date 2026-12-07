@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1
+FROM swr.cn-east-2.myhuaweicloud.com/dx_x2era/golang:1.26.8 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+COPY pkg/ ./pkg/
+RUN --mount=type=secret,id=proxy_ca \
+    if [ -f /run/secrets/proxy_ca ]; then export SSL_CERT_FILE=/run/secrets/proxy_ca; fi; \
+    go mod download && \
+    CGO_ENABLED=0 go build -trimpath -o /out/mcpguard ./cmd/mcpguard && \
+    CGO_ENABLED=0 go build -trimpath -o /out/mcpguard-connect ./cmd/mcpguard-connect && \
+    printf 'nonroot:x:65532:65532:nonroot:/nonexistent:/sbin/nologin\n' > /out/passwd && \
+    printf 'nonroot:x:65532:\n' > /out/group
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/passwd /etc/passwd
+COPY --from=build /out/group /etc/group
+COPY --from=build /out/mcpguard /usr/local/bin/mcpguard
+COPY --from=build /out/mcpguard-connect /usr/local/bin/mcpguard-connect
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/mcpguard"]
