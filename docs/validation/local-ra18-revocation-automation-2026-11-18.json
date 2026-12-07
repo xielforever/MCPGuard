@@ -1,0 +1,267 @@
+{
+  "date": "2026-11-18",
+  "timezone": "Asia/Singapore",
+  "execution": {
+    "environment": "two isolated local gateways with synthetic customers data",
+    "applicant": "Windows Codex app-server via the corresponding MCP transport",
+    "reviewer": "automated browser with an independent fixture reviewer",
+    "revocationKind": "GRANT"
+  },
+  "issue": {
+    "number": 21,
+    "state": "OPEN",
+    "projectStatus": "Review"
+  },
+  "lanes": [
+    {
+      "lane": "http",
+      "fixture": "90d214f146",
+      "sourceHead": "77ab201d929be7334c155a5b272c86962ddf7ea5",
+      "gatewayBuildSha256": "3a6d2d70ea90f07f8811d848747a434920d75536a9f14ce7512978c64160e8e7",
+      "connectorBuildSha256": null,
+      "baseline": {
+        "lane": "http",
+        "grantId": "ead064ec-6992-4340-8d22-c9ab9c8c2ce7",
+        "requestId": "8e47f035-fa24-469f-88a3-fce106e69f2c",
+        "credentialId": "29314bb1-28f0-49de-ac3c-c0ca55a966a4",
+        "planId": "16ac27a1-9a51-4cd9-8bc3-84dde5fc65b6",
+        "state": "SUCCEEDED",
+        "version": "1",
+        "verifiedAt": "2026-11-18T15:01:08.727Z"
+      },
+      "browser": {
+        "lane": "http",
+        "fixture": "90d214f146",
+        "requestId": "8e47f035-fa24-469f-88a3-fce106e69f2c",
+        "grantId": "ead064ec-6992-4340-8d22-c9ab9c8c2ce7",
+        "seq": "99",
+        "recordedAt": "2026-11-18T15:01:10.831Z",
+        "automaticRefresh": true,
+        "receipt": {
+          "kind": "GRANT",
+          "targetId": "ead064ec-6992-4340-8d22-c9ab9c8c2ce7",
+          "resourceId": "40000000-0000-4000-8000-000000000002",
+          "grants": 1,
+          "credentials": 1,
+          "tickets": 0,
+          "contexts": 0,
+          "readUnknown": 0,
+          "writeUnknown": 0,
+          "cleanupPending": 1,
+          "epoch": "46"
+        }
+      },
+      "clientAfterRevocation": {
+        "lane": "http",
+        "grantId": "ead064ec-6992-4340-8d22-c9ab9c8c2ce7",
+        "requestId": "8e47f035-fa24-469f-88a3-fce106e69f2c",
+        "credentialId": "29314bb1-28f0-49de-ac3c-c0ca55a966a4",
+        "grantState": "REVOKED",
+        "credentialState": "REVOKED",
+        "deniedWith": "ACCESS_DENIED",
+        "dispatchState": "NOT_DISPATCHED",
+        "verifiedAt": "2026-11-18T15:01:13.266Z"
+      },
+      "gateway": {
+        "cleanup": {
+          "state": "CLEANED",
+          "attempts": 1,
+          "nativeStatus": "CLEANED",
+          "activeSessions": 0
+        },
+        "readAudit": [
+          {
+            "state": "SUCCEEDED",
+            "planId": "fff07720-6451-4a60-82e5-1d170fa60606",
+            "sequence": "95",
+            "eventType": "READ_INTENT",
+            "recordedAt": "2026-11-18T14:58:52.092452+00:00"
+          },
+          {
+            "state": "SUCCEEDED",
+            "planId": "fff07720-6451-4a60-82e5-1d170fa60606",
+            "sequence": "96",
+            "eventType": "SUCCEEDED",
+            "recordedAt": "2026-11-18T14:58:52.331656+00:00"
+          },
+          {
+            "state": "SUCCEEDED",
+            "planId": "16ac27a1-9a51-4cd9-8bc3-84dde5fc65b6",
+            "sequence": "97",
+            "eventType": "READ_INTENT",
+            "recordedAt": "2026-11-18T15:01:08.541203+00:00"
+          },
+          {
+            "state": "SUCCEEDED",
+            "planId": "16ac27a1-9a51-4cd9-8bc3-84dde5fc65b6",
+            "sequence": "98",
+            "eventType": "SUCCEEDED",
+            "recordedAt": "2026-11-18T15:01:08.723+00:00"
+          }
+        ],
+        "grantState": "REVOKED",
+        "leaseState": "REVOKED",
+        "resourceId": "40000000-0000-4000-8000-000000000002",
+        "revocations": [
+          {
+            "grants": 1,
+            "tickets": 0,
+            "contexts": 0,
+            "sequence": "99",
+            "targetId": "ead064ec-6992-4340-8d22-c9ab9c8c2ce7",
+            "recordedAt": "2026-11-18T15:01:10.831214+00:00",
+            "credentials": 1,
+            "independentReviewer": true
+          }
+        ],
+        "databaseTime": "2026-11-18T15:04:22.639393+00:00",
+        "requestAudit": [
+          {
+            "sequence": "79",
+            "eventType": "REQUEST_SUBMITTED"
+          },
+          {
+            "sequence": "80",
+            "eventType": "GRANT_PROVISIONING"
+          },
+          {
+            "sequence": "81",
+            "eventType": "REQUEST_APPROVED"
+          },
+          {
+            "sequence": "82",
+            "eventType": "DECISION_APPROVE"
+          }
+        ],
+        "leaseIssuedAt": "2026-11-18T14:58:27.648079+00:00",
+        "grantExpiresAt": "2026-11-18T15:28:12.016397+00:00",
+        "leaseExpiresAt": "2026-11-18T15:08:27.648079+00:00"
+      }
+    },
+    {
+      "lane": "stdio",
+      "fixture": "eabc0e6ef0",
+      "sourceHead": "77ab201d929be7334c155a5b272c86962ddf7ea5",
+      "gatewayBuildSha256": "3a6d2d70ea90f07f8811d848747a434920d75536a9f14ce7512978c64160e8e7",
+      "connectorBuildSha256": "1ae6cf5053782b68843b80db23ced11913e761fe0bf902eb583aa979eb0e99c4",
+      "baseline": {
+        "lane": "stdio",
+        "grantId": "67452489-92f2-4ab6-9187-69b60bad7bd7",
+        "requestId": "f2aa6004-e04a-4df9-b102-f3ed6a2e47a5",
+        "credentialId": "cd811fba-a3c7-4333-b98e-b20d940a6b89",
+        "planId": "71136dc9-38eb-47e4-9a4c-e3b6c4cce521",
+        "state": "SUCCEEDED",
+        "version": "1",
+        "verifiedAt": "2026-11-18T15:01:08.896Z"
+      },
+      "browser": {
+        "lane": "stdio",
+        "fixture": "eabc0e6ef0",
+        "requestId": "f2aa6004-e04a-4df9-b102-f3ed6a2e47a5",
+        "grantId": "67452489-92f2-4ab6-9187-69b60bad7bd7",
+        "seq": "96",
+        "recordedAt": "2026-11-18T15:01:10.825Z",
+        "automaticRefresh": true,
+        "receipt": {
+          "kind": "GRANT",
+          "targetId": "67452489-92f2-4ab6-9187-69b60bad7bd7",
+          "resourceId": "40000000-0000-4000-8000-000000000002",
+          "grants": 1,
+          "credentials": 1,
+          "tickets": 0,
+          "contexts": 0,
+          "readUnknown": 0,
+          "writeUnknown": 0,
+          "cleanupPending": 1,
+          "epoch": "45"
+        }
+      },
+      "clientAfterRevocation": {
+        "lane": "stdio",
+        "grantId": "67452489-92f2-4ab6-9187-69b60bad7bd7",
+        "requestId": "f2aa6004-e04a-4df9-b102-f3ed6a2e47a5",
+        "credentialId": "cd811fba-a3c7-4333-b98e-b20d940a6b89",
+        "grantState": "REVOKED",
+        "credentialState": "REVOKED",
+        "deniedWith": "ACCESS_DENIED",
+        "dispatchState": "NOT_DISPATCHED",
+        "verifiedAt": "2026-11-18T15:01:13.477Z"
+      },
+      "gateway": {
+        "cleanup": {
+          "state": "CLEANED",
+          "attempts": 1,
+          "nativeStatus": "CLEANED",
+          "activeSessions": 0
+        },
+        "readAudit": [
+          {
+            "state": "SUCCEEDED",
+            "planId": "152bd899-ec3d-436b-aeff-2aaac0527677",
+            "sequence": "92",
+            "eventType": "READ_INTENT",
+            "recordedAt": "2026-11-18T14:58:52.302628+00:00"
+          },
+          {
+            "state": "SUCCEEDED",
+            "planId": "152bd899-ec3d-436b-aeff-2aaac0527677",
+            "sequence": "93",
+            "eventType": "SUCCEEDED",
+            "recordedAt": "2026-11-18T14:58:52.471651+00:00"
+          },
+          {
+            "state": "SUCCEEDED",
+            "planId": "71136dc9-38eb-47e4-9a4c-e3b6c4cce521",
+            "sequence": "94",
+            "eventType": "READ_INTENT",
+            "recordedAt": "2026-11-18T15:01:08.779857+00:00"
+          },
+          {
+            "state": "SUCCEEDED",
+            "planId": "71136dc9-38eb-47e4-9a4c-e3b6c4cce521",
+            "sequence": "95",
+            "eventType": "SUCCEEDED",
+            "recordedAt": "2026-11-18T15:01:08.894158+00:00"
+          }
+        ],
+        "grantState": "REVOKED",
+        "leaseState": "REVOKED",
+        "resourceId": "40000000-0000-4000-8000-000000000002",
+        "revocations": [
+          {
+            "grants": 1,
+            "tickets": 0,
+            "contexts": 0,
+            "sequence": "96",
+            "targetId": "67452489-92f2-4ab6-9187-69b60bad7bd7",
+            "recordedAt": "2026-11-18T15:01:10.82581+00:00",
+            "credentials": 1,
+            "independentReviewer": true
+          }
+        ],
+        "databaseTime": "2026-11-18T15:04:22.83101+00:00",
+        "requestAudit": [
+          {
+            "sequence": "76",
+            "eventType": "REQUEST_SUBMITTED"
+          },
+          {
+            "sequence": "77",
+            "eventType": "GRANT_PROVISIONING"
+          },
+          {
+            "sequence": "78",
+            "eventType": "REQUEST_APPROVED"
+          },
+          {
+            "sequence": "79",
+            "eventType": "DECISION_APPROVE"
+          }
+        ],
+        "leaseIssuedAt": "2026-11-18T14:58:21.420935+00:00",
+        "grantExpiresAt": "2026-11-18T15:28:12.014469+00:00",
+        "leaseExpiresAt": "2026-11-18T15:08:21.420935+00:00"
+      }
+    }
+  ]
+}
