@@ -8,14 +8,14 @@
 
 | 位置 | 填写内容 |
 | --- | --- |
-| Helm 参数 | 私有 SWR 的 `zhiqi` 仓库地址和 `sha256:` 镜像摘要。确认同命名空间内的镜像拉取 Secret。填写 Nacos 地址、Namespace ID、Group、Data ID，以及 PostgreSQL 实际库名和端口。将 `connectorAllowedCIDRs` 收窄到获准的 Jenkins 地址。 |
-| Nacos 配置 | 将 JSON 发布到 Helm 所指的配置，填写 PostgreSQL 私网 IP、专用运行用户名及密码。Nacos 登录账号需要该配置的读取权限。 |
-| Kubernetes Secrets | 填写 Nacos 只读登录、PG 实例 CA、独立迁移 DSN、两份不同的 Base64 编码 32 字节密钥，以及控制台登录对应的主体 UUID 和 SHA-256 密码哈希。已有 Secret 时按实际名称填写 Helm 参数。 |
+| Helm 参数 | 私有 SWR 的 `zhiqi` 仓库地址和 `sha256:` 镜像摘要。确认同命名空间内的镜像拉取 Secret。填写 Nacos 地址、Namespace ID、Group、Data ID 和 Secret 名称。将 `connectorAllowedCIDRs` 收窄到获准的 Jenkins 地址。 |
+| Nacos 配置 | 将 JSON 发布到 Helm 所指的配置，填写 PostgreSQL host、port、database 和专用运行用户名。Nacos 登录账号需要该配置的读取权限。 |
+| Kubernetes Secrets | 填写 Nacos 只读登录、PG 运行账号密码、PG 实例 CA、独立迁移 DSN、两份不同的 Base64 编码 32 字节密钥，以及控制台登录对应的主体 UUID 和 SHA-256 密码哈希。已有 Secret 时按实际名称填写 Helm 参数。 |
 | Jenkins App | 在验收开始时从控制台填写 HTTPS 地址、获准的文件夹、专用账号和 API token。为连接测试准备实际可读取的任务。 |
 
 数据库管理员在同一个目标库核验两套账号。迁移账号用于版本预检和应用迁移，运行账号需要 schema 使用权及受限的业务读写权限，并且审计表对运行账号只允许追加和读取。可按目标角色逐项核对 [隔离测试采用的授权](../../../scripts/fixtures/grants.sql)。首次准备隔离身份时，登记独立的管理员、DSH 申请人和审批人。组织中的 `jenkins` 受控资源、申请人的 `jenkins.submit_build` 以及审批人的审批权限都必须存在。 [Jenkins App 配置及权限](../../../docs/jenkins-integration.md)
 
-`ZHIQI_METADATA_SOURCE=nacos` 使用 `ZHIQI_NACOS_URL`、`ZHIQI_NACOS_NAMESPACE_ID`、`ZHIQI_NACOS_GROUP`、`ZHIQI_NACOS_DATA_ID` 和 Nacos 登录环境变量读取配置。数据库名、端口和 CA 由 `ZHIQI_METADATA_DATABASE`、`ZHIQI_METADATA_PORT`、`ZHIQI_METADATA_CA_FILE` 装配。PG 使用 `verify-ca` 验证实例证书。应用配置变更后重启 Pod 生效。默认环境变量模式从 `MCPGUARD_METADATA_DSN` 装配本地实例。 [Nacos 3.x 客户端 API](https://nacos.io/docs/latest/manual/user/open-api/)
+`ZHIQI_METADATA_SOURCE=nacos` 使用 `ZHIQI_NACOS_URL`、`ZHIQI_NACOS_NAMESPACE_ID`、`ZHIQI_NACOS_GROUP`、`ZHIQI_NACOS_DATA_ID` 和 Nacos 登录环境变量读取配置。Nacos 正文提供数据库 host、port、database 和运行用户名；数据库密码由 `metadata.passwordSecret` 指向的 Secret 注入 `ZHIQI_METADATA_PASSWORD`，CA 由 `ZHIQI_METADATA_CA_FILE` 装配。PG 使用 `verify-ca` 验证实例证书。应用配置变更后重启 Pod 生效。默认环境变量模式从 `MCPGUARD_METADATA_DSN` 装配本地实例。 [Nacos 3.x 客户端 API](https://nacos.io/docs/latest/manual/user/open-api/)
 
 隔离环境的 Jenkins 仍是集群内 HTTP 服务，而连接器只接受 HTTPS 或回环 HTTP。Chart 因此在同一 Pod 内启动仅监听 `127.0.0.1:18083` 的 TCP 代理，转发到获准的 `infra-jenkins` 服务；页面登记 Jenkins App 时地址填 `http://127.0.0.1:18083`。该代理没有 Service，不能从 Pod 外访问，只用于本次隔离验收，不是生产入口方案。
 

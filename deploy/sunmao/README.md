@@ -14,12 +14,15 @@
 | 基础镜像 | `dx_x2era/golang:1.26.8` | 已推送到 SWR，供 `Dockerfile.cce` 构建使用 |
 | 凭据 | `mcpguard-kubeconfig` | 目标 CCE 集群 kubeconfig（项目级，需新建） |
 | Secret | `zhiqi-nacos` | Nacos 只读登录 |
+| Secret | `zhiqi-postgres` | PG 运行账号密码（key `password`） |
 | Secret | `zhiqi-postgres-ca` | 元数据库 CA |
 | Secret | `zhiqi-runtime` | `encryptionKey` / `planKey` |
 | Secret | `zhiqi-console` | 控制台登录 `console.json` |
 | Secret | `zhiqi-migration` | 迁移专用 DSN |
 
 并把 `deploy/helm/zhiqi/values-cce.yaml` 中的 `REPLACE_*` 占位替换为目标环境实际值。
+
+构建使用 [`Dockerfile.cce`](Dockerfile.cce)：SWR 的 `golang:1.26.8` 作为构建阶段，`scratch` 作为运行阶段，因此 SWR 只需要 golang 基础镜像。
 
 ## Nacos 与数据库配置
 
@@ -32,10 +35,13 @@
 ```json
 {
   "host": "infra-core-postgres.infra.svc.cluster.local",
-  "username": "zhiqi_runtime",
-  "password": "PG运行账号密码"
+  "port": 5432,
+  "database": "zhiqi",
+  "username": "zhiqi_runtime"
 }
 ```
+
+数据库密码不写入 Nacos，由 `zhiqi-postgres` Secret 的 `password` 字段注入。
 
 ## 导入与触发
 

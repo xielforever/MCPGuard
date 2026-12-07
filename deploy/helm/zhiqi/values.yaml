@@ -13,9 +13,9 @@ nacos:
   authSecret: ""
 
 metadata:
-  database: ""
-  port: 5432
   caSecret: ""
+  passwordSecret: ""
+  passwordKey: password
 
 runtimeSecret: ""
 consoleSecret: ""

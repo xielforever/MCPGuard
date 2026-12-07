@@ -14,9 +14,9 @@ nacos:
   authSecret: zhiqi-nacos
 
 metadata:
-  database: REPLACE_ZHIQI_PG_DATABASE
-  port: 5432
   caSecret: zhiqi-postgres-ca
+  passwordSecret: zhiqi-postgres
+  passwordKey: password
 
 runtimeSecret: zhiqi-runtime
 consoleSecret: zhiqi-console

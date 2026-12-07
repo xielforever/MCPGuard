@@ -13,8 +13,6 @@ env:
   NACOS_GROUP: ZHIQI
   NACOS_DATA_ID: metadata-pg.json
   NACOS_AUTH_SECRET: zhiqi-nacos
-  PG_DATABASE: REPLACE_ZHIQI_PG_DATABASE
-  PG_PORT: "5432"
   PG_CA_SECRET: zhiqi-postgres-ca
   RUNTIME_SECRET: zhiqi-runtime
   CONSOLE_SECRET: zhiqi-console
@@ -79,8 +77,6 @@ steps:
       nacos.group: ${NACOS_GROUP}
       nacos.dataId: ${NACOS_DATA_ID}
       nacos.authSecret: ${NACOS_AUTH_SECRET}
-      metadata.database: ${PG_DATABASE}
-      metadata.port: ${PG_PORT}
       metadata.caSecret: ${PG_CA_SECRET}
       runtimeSecret: ${RUNTIME_SECRET}
       consoleSecret: ${CONSOLE_SECRET}
@@ -109,8 +105,6 @@ steps:
       migration.mode: plan
       migration.runId: plan${BUILD_NUMBER}
       migration.dsnSecret: ${MIGRATION_DSN_SECRET}
-      metadata.database: ${PG_DATABASE}
-      metadata.port: ${PG_PORT}
       metadata.caSecret: ${PG_CA_SECRET}
       nacos.url: ${NACOS_URL}
       nacos.namespaceId: ${NACOS_NAMESPACE_ID}
@@ -138,8 +132,6 @@ steps:
       migration.mode: apply
       migration.runId: apply${BUILD_NUMBER}
       migration.dsnSecret: ${MIGRATION_DSN_SECRET}
-      metadata.database: ${PG_DATABASE}
-      metadata.port: ${PG_PORT}
       metadata.caSecret: ${PG_CA_SECRET}
       nacos.url: ${NACOS_URL}
       nacos.namespaceId: ${NACOS_NAMESPACE_ID}
@@ -171,8 +163,6 @@ steps:
       nacos.group: ${NACOS_GROUP}
       nacos.dataId: ${NACOS_DATA_ID}
       nacos.authSecret: ${NACOS_AUTH_SECRET}
-      metadata.database: ${PG_DATABASE}
-      metadata.port: ${PG_PORT}
       metadata.caSecret: ${PG_CA_SECRET}
       runtimeSecret: ${RUNTIME_SECRET}
       consoleSecret: ${CONSOLE_SECRET}

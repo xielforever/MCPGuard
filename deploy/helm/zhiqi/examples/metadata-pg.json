@@ -1,5 +1,6 @@
 {
   "host": "infra-core-postgres.infra.svc.cluster.local",
-  "username": "REPLACE_ZHIQI_PG_RUNTIME_USER",
-  "password": "REPLACE_ZHIQI_PG_RUNTIME_PASSWORD"
+  "port": 5432,
+  "database": "REPLACE_ZHIQI_PG_DATABASE",
+  "username": "REPLACE_ZHIQI_PG_RUNTIME_USER"
 }
