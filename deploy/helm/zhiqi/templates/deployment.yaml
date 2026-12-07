@@ -60,10 +60,11 @@ spec:
                   key: planKey
             - name: ZHIQI_METADATA_SOURCE
               value: "nacos"
-            - name: ZHIQI_METADATA_DATABASE
-              value: {{ required "metadata.database is required" .Values.metadata.database | quote }}
-            - name: ZHIQI_METADATA_PORT
-              value: {{ .Values.metadata.port | quote }}
+            - name: ZHIQI_METADATA_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "metadata.passwordSecret is required" .Values.metadata.passwordSecret | quote }}
+                  key: {{ .Values.metadata.passwordKey | default "password" | quote }}
             - name: ZHIQI_METADATA_CA_FILE
               value: "/etc/zhiqi/postgres/ca.crt"
             - name: ZHIQI_NACOS_URL

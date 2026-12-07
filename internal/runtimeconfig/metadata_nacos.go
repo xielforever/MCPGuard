@@ -51,17 +51,9 @@ func loadNacosMetadataDSN(ctx context.Context) (string, error) {
 	dataID := strings.TrimSpace(os.Getenv("ZHIQI_NACOS_DATA_ID"))
 	nacosUser := strings.TrimSpace(os.Getenv("ZHIQI_NACOS_USERNAME"))
 	nacosPassword := os.Getenv("ZHIQI_NACOS_PASSWORD")
-	database := strings.TrimSpace(os.Getenv("ZHIQI_METADATA_DATABASE"))
 	caFile := strings.TrimSpace(os.Getenv("ZHIQI_METADATA_CA_FILE"))
-	if namespace == "" || group == "" || dataID == "" || nacosUser == "" || nacosPassword == "" || database == "" || caFile == "" {
-		return "", errors.New("Nacos namespace, group, data ID, login, metadata database and database CA file are required")
-	}
-	port := os.Getenv("ZHIQI_METADATA_PORT")
-	if port == "" {
-		port = "5432"
-	}
-	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-		return "", errors.New("ZHIQI_METADATA_PORT must be a valid TCP port")
+	if namespace == "" || group == "" || dataID == "" || nacosUser == "" || nacosPassword == "" || caFile == "" {
+		return "", errors.New("Nacos namespace, group, data ID, login and database CA file are required")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, nacosMetadataTimeout)
@@ -113,6 +105,8 @@ func loadNacosMetadataDSN(ctx context.Context) (string, error) {
 
 	var config struct {
 		Host     string `json:"host"`
+		Port     int    `json:"port"`
+		Database string `json:"database"`
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
@@ -120,13 +114,33 @@ func loadNacosMetadataDSN(ctx context.Context) (string, error) {
 		return "", errors.New("Nacos metadata configuration must be a JSON object")
 	}
 	host := strings.TrimSpace(config.Host)
-	if !validMetadataHost(host) || strings.TrimSpace(config.Username) == "" || config.Password == "" {
-		return "", errors.New("Nacos metadata configuration requires host, username and password")
+	database := strings.TrimSpace(config.Database)
+	if database == "" {
+		database = strings.TrimSpace(os.Getenv("ZHIQI_METADATA_DATABASE"))
+	}
+	password := os.Getenv("ZHIQI_METADATA_PASSWORD")
+	if password == "" {
+		password = config.Password
+	}
+	port := ""
+	if config.Port > 0 {
+		port = strconv.Itoa(config.Port)
+	} else {
+		port = os.Getenv("ZHIQI_METADATA_PORT")
+		if port == "" {
+			port = "5432"
+		}
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return "", errors.New("Nacos metadata port must be a valid TCP port")
+	}
+	if !validMetadataHost(host) || strings.TrimSpace(config.Username) == "" || database == "" || password == "" {
+		return "", errors.New("Nacos metadata configuration requires host, database, username and password")
 	}
 	query := url.Values{"sslmode": {"verify-ca"}, "sslrootcert": {caFile}}
 	postgresURL := url.URL{
 		Scheme:   "postgresql",
-		User:     url.UserPassword(config.Username, config.Password),
+		User:     url.UserPassword(config.Username, password),
 		Host:     net.JoinHostPort(host, port),
 		Path:     "/" + database,
 		RawPath:  "/" + url.PathEscape(database),

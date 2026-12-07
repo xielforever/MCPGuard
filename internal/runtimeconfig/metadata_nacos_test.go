@@ -20,13 +20,14 @@ func setNacosMetadataEnv(t *testing.T, endpoint string) {
 	t.Setenv("ZHIQI_NACOS_DATA_ID", "metadata-pg.json")
 	t.Setenv("ZHIQI_NACOS_USERNAME", "readonly")
 	t.Setenv("ZHIQI_NACOS_PASSWORD", "nacos & password")
-	t.Setenv("ZHIQI_METADATA_DATABASE", "zhiqi")
+	t.Setenv("ZHIQI_METADATA_DATABASE", "")
 	t.Setenv("ZHIQI_METADATA_PORT", "")
 	t.Setenv("ZHIQI_METADATA_CA_FILE", "/etc/zhiqi/pg ca.crt")
 }
 
 func TestMetadataDSNFromNacos(t *testing.T) {
 	const dbPassword = "db @:/+ password"
+	t.Setenv("ZHIQI_METADATA_PASSWORD", dbPassword)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/nacos/v3/auth/user/login":
@@ -45,7 +46,10 @@ func TestMetadataDSNFromNacos(t *testing.T) {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			config, _ := json.Marshal(map[string]string{"host": "fd00::88", "username": "zhiqi@app", "password": dbPassword})
+			config, _ := json.Marshal(map[string]any{
+				"host": "fd00::88", "port": 5432, "database": "zhiqi",
+				"username": "zhiqi@app", "password": "nacos-password",
+			})
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]string{"content": string(config)}})
 		default:
 			http.NotFound(w, r)
@@ -71,6 +75,7 @@ func TestMetadataDSNFromNacos(t *testing.T) {
 }
 
 func TestMetadataDSNFromNacosDNSHost(t *testing.T) {
+	t.Setenv("ZHIQI_METADATA_PASSWORD", "secret")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/nacos/v3/auth/user/login":
@@ -78,7 +83,7 @@ func TestMetadataDSNFromNacosDNSHost(t *testing.T) {
 		case "/nacos/v3/client/cs/config":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"code": 0,
-				"data": map[string]string{"content": `{"host":"infra-core-postgres.infra.svc.cluster.local","username":"zhiqi","password":"secret"}`},
+				"data": map[string]string{"content": `{"host":"infra-core-postgres.infra.svc.cluster.local","port":5432,"database":"zhiqi","username":"zhiqi","password":"nacos-secret"}`},
 			})
 		default:
 			http.NotFound(w, r)
@@ -122,8 +127,8 @@ func TestNacosMetadataFailsWithoutLeakingSecrets(t *testing.T) {
 		},
 		{
 			name: "invalid host", login: `{"accessToken":"private-marker"}`,
-			config: `{"code":0,"data":{"content":"{\"host\":\"bad host\",\"username\":\"app\",\"password\":\"private-marker\"}"}}`,
-			want:   "Nacos metadata configuration requires host, username and password",
+			config: `{"code":0,"data":{"content":"{\"host\":\"bad host\",\"port\":5432,\"database\":\"zhiqi\",\"username\":\"app\",\"password\":\"private-marker\"}"}}`,
+			want:   "Nacos metadata configuration requires host, database, username and password",
 		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
