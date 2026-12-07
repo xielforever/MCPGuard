@@ -1,9 +1,13 @@
 {{- define "zhiqi.image" -}}
-{{- $digest := required "image.digest is required" .Values.image.digest -}}
-{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $digest) -}}
+{{- $repository := required "image.repository is required" .Values.image.repository -}}
+{{- if .Values.image.digest -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.image.digest) -}}
 {{- fail "image.digest must be a sha256 digest" -}}
 {{- end -}}
-{{- printf "%s@%s" (required "image.repository is required" .Values.image.repository) $digest -}}
+{{- printf "%s@%s" $repository .Values.image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" $repository (required "image.tag is required when image.digest is empty" .Values.image.tag) -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "zhiqi.selector" -}}
