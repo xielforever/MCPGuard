@@ -11,6 +11,7 @@
 | 项目 | `MCPGuard` | 仓库 `https://gitee.com/Forget-Me-Not/MCPGuard.git`，默认分支 `main` |
 | 凭据 | `gitee` | 私有仓库检出（全局凭据已存在） |
 | 凭据 | `swr-auth` | 推送 `swr.cn-east-2.myhuaweicloud.com/dx_x2era/zhiqi`（全局凭据已存在） |
+| 基础镜像 | `dx_x2era/golang:1.26.8` | 已推送到 SWR，供 `Dockerfile.cce` 构建使用 |
 | 凭据 | `mcpguard-kubeconfig` | 目标 CCE 集群 kubeconfig（项目级，需新建） |
 | Secret | `zhiqi-nacos` | Nacos 只读登录 |
 | Secret | `zhiqi-postgres-ca` | 元数据库 CA |

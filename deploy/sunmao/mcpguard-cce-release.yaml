@@ -49,7 +49,7 @@ steps:
 
   - type: kaniko_build
     name: build-image
-    dockerfile: Dockerfile
+    dockerfile: deploy/sunmao/Dockerfile.cce
     context: .
     destination: ${REGISTRY}/zhiqi:${COMMIT_SHA_SHORT}-${BUILD_NUMBER}
     credential: swr-auth
