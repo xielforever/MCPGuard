@@ -119,20 +119,43 @@ func loadNacosMetadataDSN(ctx context.Context) (string, error) {
 	if err := json.Unmarshal([]byte(response.Data.Content), &config); err != nil {
 		return "", errors.New("Nacos metadata configuration must be a JSON object")
 	}
-	address, err := netip.ParseAddr(config.Host)
-	if err != nil || address.Zone() != "" || strings.TrimSpace(config.Username) == "" || config.Password == "" {
-		return "", errors.New("Nacos metadata configuration requires host IP, username and password")
+	host := strings.TrimSpace(config.Host)
+	if !validMetadataHost(host) || strings.TrimSpace(config.Username) == "" || config.Password == "" {
+		return "", errors.New("Nacos metadata configuration requires host, username and password")
 	}
 	query := url.Values{"sslmode": {"verify-ca"}, "sslrootcert": {caFile}}
 	postgresURL := url.URL{
 		Scheme:   "postgresql",
 		User:     url.UserPassword(config.Username, config.Password),
-		Host:     net.JoinHostPort(address.String(), port),
+		Host:     net.JoinHostPort(host, port),
 		Path:     "/" + database,
 		RawPath:  "/" + url.PathEscape(database),
 		RawQuery: query.Encode(),
 	}
 	return postgresURL.String(), nil
+}
+
+func validMetadataHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if address, err := netip.ParseAddr(host); err == nil {
+		return address.Zone() == ""
+	}
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func readNacosJSON(client *http.Client, request *http.Request, out any) bool {

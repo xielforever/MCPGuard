@@ -20,6 +20,22 @@
 
 并把 `deploy/helm/zhiqi/values-cce.yaml` 中的 `REPLACE_*` 占位替换为目标环境实际值。
 
+## Nacos 与数据库配置
+
+- Nacos 地址：`http://infra-core-nacos-headless.infra.svc.cluster.local:8848/nacos`
+- Namespace：`zhiqi`，Group：`ZHIQI`，Data ID：`metadata-pg.json`
+- 服务通过 `zhiqi-nacos` Secret 的 `username` / `password` 读取配置
+
+`metadata-pg.json` 内容（`host` 支持集群内 DNS 名或 IP）：
+
+```json
+{
+  "host": "infra-core-postgres.infra.svc.cluster.local",
+  "username": "zhiqi_runtime",
+  "password": "PG运行账号密码"
+}
+```
+
 ## 导入与触发
 
 1. SunMao → 项目 → `MCPGuard` → 新建管道
