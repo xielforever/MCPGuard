@@ -7,6 +7,7 @@ env:
   MIGRATION_RELEASE: zhiqi-migrate
   REGISTRY: swr.cn-east-2.myhuaweicloud.com/dx_x2era
   HELM_VERSION: "3.17"
+  KUBECONFIG_CRED: mcpguard-kubeconfig
   NACOS_URL: http://infra-test-nacos.infra.svc.cluster.local:8848/nacos
   NACOS_NAMESPACE_ID: zhiqi
   NACOS_GROUP: ZHIQI
@@ -67,6 +68,7 @@ steps:
     chart: deploy/helm/zhiqi
     helm_version: ${HELM_VERSION}
     registry_credential: swr-auth
+    kubeconfig_credential: ${KUBECONFIG_CRED}
     values_files:
       - deploy/helm/zhiqi/values-cce.yaml
     set:
@@ -100,6 +102,7 @@ steps:
     chart: deploy/helm/zhiqi
     helm_version: ${HELM_VERSION}
     registry_credential: swr-auth
+    kubeconfig_credential: ${KUBECONFIG_CRED}
     values_files:
       - deploy/helm/zhiqi/values-cce.yaml
     set:
@@ -128,6 +131,7 @@ steps:
     chart: deploy/helm/zhiqi
     helm_version: ${HELM_VERSION}
     registry_credential: swr-auth
+    kubeconfig_credential: ${KUBECONFIG_CRED}
     values_files:
       - deploy/helm/zhiqi/values-cce.yaml
     set:
@@ -156,6 +160,7 @@ steps:
     chart: deploy/helm/zhiqi
     helm_version: ${HELM_VERSION}
     registry_credential: swr-auth
+    kubeconfig_credential: ${KUBECONFIG_CRED}
     values_files:
       - deploy/helm/zhiqi/values-cce.yaml
     set:
