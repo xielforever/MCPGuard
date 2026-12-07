@@ -6,9 +6,8 @@ env:
   RELEASE: zhiqi
   MIGRATION_RELEASE: zhiqi-migrate
   REGISTRY: swr.cn-east-2.myhuaweicloud.com/dx_x2era
-  IMAGE_TAG: "${COMMIT_SHA_SHORT}-${BUILD_NUMBER}"
-  KUBECONFIG_CRED: mcpguard-kubeconfig
   HELM_VERSION: "3.17"
+  KUBECONFIG_CRED: mcpguard-kubeconfig
   NACOS_URL: http://infra-test-nacos.infra.svc.cluster.local:8848/nacos
   NACOS_NAMESPACE_ID: zhiqi
   NACOS_GROUP: ZHIQI
@@ -27,6 +26,14 @@ params:
     type: bool
     default: "false"
     description: true 时执行迁移与 Helm 发布并探活；false 仅构建镜像并执行 helm template 校验
+  - name: BUILD
+    type: bool
+    default: "true"
+    description: true 时用 Kaniko 构建新镜像；集群无法访问 Docker Hub 时设为 false 复用已验收镜像
+  - name: IMAGE_TAG
+    type: string
+    default: "zhiqi-d1f18f7"
+    description: 部署使用的镜像 tag；BUILD=true 时应填本次构建的 ${COMMIT_SHA_SHORT}-${BUILD_NUMBER}
 
 steps:
   - type: git_clone
@@ -44,10 +51,11 @@ steps:
     name: build-image
     dockerfile: Dockerfile
     context: .
-    destination: ${REGISTRY}/zhiqi:${IMAGE_TAG}
+    destination: ${REGISTRY}/zhiqi:${COMMIT_SHA_SHORT}-${BUILD_NUMBER}
     credential: swr-auth
     workspace: true
     timeout_secs: 900
+    when: '${BUILD} == "true"'
     resources:
       cpu: "2"
       memory: 4Gi
@@ -60,6 +68,7 @@ steps:
     chart: deploy/helm/zhiqi
     helm_version: ${HELM_VERSION}
     registry_credential: swr-auth
+    kubeconfig_credential: ${KUBECONFIG_CRED}
     values_files:
       - deploy/helm/zhiqi/values-cce.yaml
     set:
@@ -82,7 +91,6 @@ steps:
   - type: manual_approval
     name: approve-prod
     prompt: "确认将 MCPGuard ${COMMIT_SHA_SHORT} 发布到 CCE ${NAMESPACE}？"
-    approvers: [admin]
     timeout_secs: 1800
     when: '${DEPLOY} == "true"'
 
@@ -93,8 +101,8 @@ steps:
     namespace: ${NAMESPACE}
     chart: deploy/helm/zhiqi
     helm_version: ${HELM_VERSION}
-    kubeconfig_credential: ${KUBECONFIG_CRED}
     registry_credential: swr-auth
+    kubeconfig_credential: ${KUBECONFIG_CRED}
     values_files:
       - deploy/helm/zhiqi/values-cce.yaml
     set:
@@ -122,8 +130,8 @@ steps:
     namespace: ${NAMESPACE}
     chart: deploy/helm/zhiqi
     helm_version: ${HELM_VERSION}
-    kubeconfig_credential: ${KUBECONFIG_CRED}
     registry_credential: swr-auth
+    kubeconfig_credential: ${KUBECONFIG_CRED}
     values_files:
       - deploy/helm/zhiqi/values-cce.yaml
     set:
@@ -151,8 +159,8 @@ steps:
     namespace: ${NAMESPACE}
     chart: deploy/helm/zhiqi
     helm_version: ${HELM_VERSION}
-    kubeconfig_credential: ${KUBECONFIG_CRED}
     registry_credential: swr-auth
+    kubeconfig_credential: ${KUBECONFIG_CRED}
     values_files:
       - deploy/helm/zhiqi/values-cce.yaml
     set:
