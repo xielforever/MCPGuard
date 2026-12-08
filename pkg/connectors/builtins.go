@@ -89,6 +89,25 @@ func (postgresProvider) Descriptor() ProviderDescriptor {
 				Operation:   ListTables,
 				ReadOnly:    true,
 			},
+			{
+				Name:        "connector.pg.list_columns",
+				Description: "List columns of one accessible table in a PostgreSQL connector's configured schema.",
+				Operation:   ListColumns,
+				ReadOnly:    true,
+				Args: []ToolArgSpec{
+					{Name: "table", Type: "string", Required: true, MinLength: 1, MaxLength: 63},
+				},
+			},
+			{
+				Name:        "connector.pg.query",
+				Description: "Run a bounded single-statement read-only SELECT query in the configured PostgreSQL schema.",
+				Operation:   ReadOnlyQuery,
+				ReadOnly:    true,
+				Args: []ToolArgSpec{
+					{Name: "sql", Type: "string", Required: true, MinLength: 1, MaxLength: MaxReadOnlySQLBytes},
+					{Name: "limit", Type: "integer", Required: false, Minimum: intPtr(1), Maximum: intPtr(MaxReadOnlyQueryRows)},
+				},
+			},
 		},
 	}
 }
@@ -131,7 +150,7 @@ func (mysqlProvider) Descriptor() ProviderDescriptor {
 			{Key: "host", Label: "主机", Type: "text", Required: true, MaxLength: 253},
 			{Key: "port", Label: "端口", Type: "number", Required: true, Default: 3306, Min: intPtr(1), Max: intPtr(65535)},
 			{Key: "tls", Label: "使用 TLS", Type: "boolean", Default: true},
-			{Key: "database", Label: "数据库", Type: "text", Required: true, MaxLength: 64, Hint: "只开放该数据库的表目录和字段结构。"},
+			{Key: "database", Label: "数据库", Type: "text", Required: true, MaxLength: 64, Hint: "只开放该数据库的表目录、字段结构与受限只读查询。"},
 			{Key: "caCertificate", Label: "CA 证书（可选）", Type: "textarea", MaxLength: 16384, Hint: "仅在使用私有 CA 时填写 PEM 证书。"},
 		},
 		CredentialFields: []FieldSpec{
@@ -152,6 +171,16 @@ func (mysqlProvider) Descriptor() ProviderDescriptor {
 				ReadOnly:    true,
 				Args: []ToolArgSpec{
 					{Name: "table", Type: "string", Required: true, MinLength: 1, MaxLength: MaxMySQLIdentifierBytes},
+				},
+			},
+			{
+				Name:        "connector.mysql.query",
+				Description: "Run a bounded single-statement read-only SELECT query in the configured MySQL database.",
+				Operation:   ReadOnlyQuery,
+				ReadOnly:    true,
+				Args: []ToolArgSpec{
+					{Name: "sql", Type: "string", Required: true, MinLength: 1, MaxLength: MaxReadOnlySQLBytes},
+					{Name: "limit", Type: "integer", Required: false, Minimum: intPtr(1), Maximum: intPtr(MaxReadOnlyQueryRows)},
 				},
 			},
 		},
@@ -209,6 +238,34 @@ func (redisProvider) Descriptor() ProviderDescriptor {
 				Name:        "connector.redis.get",
 				Description: "Get a key within a Redis connector's configured key prefix.",
 				Operation:   GetKey,
+				ReadOnly:    true,
+				Args: []ToolArgSpec{
+					{Name: "key", Type: "string", Required: true, MinLength: 1, MaxLength: MaxRedisKeyBytes},
+				},
+			},
+			{
+				Name:        "connector.redis.scan_keys",
+				Description: "Scan keys matching a pattern within the Redis connector's configured key prefix.",
+				Operation:   ScanKeys,
+				ReadOnly:    true,
+				Args: []ToolArgSpec{
+					{Name: "pattern", Type: "string", Required: false, MinLength: 1, MaxLength: MaxRedisKeyBytes},
+					{Name: "count", Type: "integer", Required: false, Minimum: intPtr(1), Maximum: intPtr(maxRedisScanKeys)},
+				},
+			},
+			{
+				Name:        "connector.redis.type",
+				Description: "Read the Redis data type of a key within the configured key prefix.",
+				Operation:   KeyType,
+				ReadOnly:    true,
+				Args: []ToolArgSpec{
+					{Name: "key", Type: "string", Required: true, MinLength: 1, MaxLength: MaxRedisKeyBytes},
+				},
+			},
+			{
+				Name:        "connector.redis.ttl",
+				Description: "Read the remaining TTL in seconds of a key within the configured key prefix.",
+				Operation:   KeyTTL,
 				ReadOnly:    true,
 				Args: []ToolArgSpec{
 					{Name: "key", Type: "string", Required: true, MinLength: 1, MaxLength: MaxRedisKeyBytes},
@@ -347,6 +404,29 @@ func (kubernetesProvider) Descriptor() ProviderDescriptor {
 				Description: "Read deployments in a Kubernetes connector's configured namespace.",
 				Operation:   ListDeployments,
 				ReadOnly:    true,
+			},
+			{
+				Name:        "connector.k8s.list_pods",
+				Description: "Read pods and container readiness/restart summary in the configured Kubernetes namespace.",
+				Operation:   ListPods,
+				ReadOnly:    true,
+			},
+			{
+				Name:        "connector.k8s.get_events",
+				Description: "Read recent events in the configured Kubernetes namespace.",
+				Operation:   GetEvents,
+				ReadOnly:    true,
+			},
+			{
+				Name:        "connector.k8s.get_pod_logs",
+				Description: "Read bounded tail logs of a pod in the configured Kubernetes namespace.",
+				Operation:   GetPodLogs,
+				ReadOnly:    true,
+				Args: []ToolArgSpec{
+					{Name: "pod", Type: "string", Required: true, MinLength: 1, MaxLength: 253},
+					{Name: "container", Type: "string", Required: false, MinLength: 1, MaxLength: 63},
+					{Name: "tailLines", Type: "integer", Required: false, Minimum: intPtr(1), Maximum: intPtr(maxPodLogLines)},
+				},
 			},
 		},
 	}

@@ -317,6 +317,9 @@ func (rt *connectorRuntime) consoleCommand(ctx context.Context, w http.ResponseW
 		list, err := rt.registry.ListAdmin(ctx, p)
 		return map[string]any{"connectors": list}, err
 	}
+	if tail == "/metrics" && r.Method == http.MethodGet {
+		return map[string]any{"metrics": rt.providers.Governor().AllMetrics()}, nil
+	}
 	if tail == "/providers" && r.Method == http.MethodGet {
 		all := rt.providers.Registry().Descriptors()
 		available := make([]connector.ProviderDescriptor, 0, len(all))
@@ -385,7 +388,11 @@ func (rt *connectorRuntime) consoleCommand(ctx context.Context, w http.ResponseW
 		if err := decodeConnectorBody(w, r, &data); err != nil || data.Enabled == nil {
 			return nil, connectors.ErrInput
 		}
-		return rt.registry.SetEnabled(ctx, p, id, revision, key, *data.Enabled)
+		summary, err := rt.registry.SetEnabled(ctx, p, id, revision, key, *data.Enabled)
+		if err == nil && !summary.Enabled {
+			rt.providers.Governor().Evict(id)
+		}
+		return summary, err
 	}
 	return nil, connectors.ErrNotFound
 }

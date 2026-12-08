@@ -26,10 +26,17 @@ const (
 const (
 	ListTables      = "list_tables"
 	ListColumns     = "list_columns"
+	ReadOnlyQuery   = "query"
 	GetKey          = "get"
+	ScanKeys        = "scan_keys"
+	KeyType         = "type"
+	KeyTTL          = "ttl"
 	ListJobs        = "list_jobs"
 	DescribeJob     = "describe_job"
 	ListDeployments = "list_deployments"
+	ListPods        = "list_pods"
+	GetEvents       = "get_events"
+	GetPodLogs      = "get_pod_logs"
 )
 
 var (
@@ -77,16 +84,43 @@ type Definition struct {
 	Credentials Credentials     `json:"-"`
 }
 
-// ReadInput carries the operation-specific selector.
+// ReadInput carries operation-specific selectors.
 type ReadInput struct {
-	Key    string `json:"key,omitempty"`
-	JobRef string `json:"jobRef,omitempty"`
-	Table  string `json:"table,omitempty"`
+	Key       string `json:"key,omitempty"`
+	JobRef    string `json:"jobRef,omitempty"`
+	Table     string `json:"table,omitempty"`
+	SQL       string `json:"sql,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Pattern   string `json:"pattern,omitempty"`
+	Count     int    `json:"count,omitempty"`
+	Pod       string `json:"pod,omitempty"`
+	Container string `json:"container,omitempty"`
+	TailLines int    `json:"tailLines,omitempty"`
 }
 
 type ListTablesResult struct {
 	Schema    string   `json:"schema"`
 	Tables    []string `json:"tables"`
+	Truncated bool     `json:"truncated"`
+}
+
+type PGColumnsResult struct {
+	Schema    string     `json:"schema"`
+	Table     string     `json:"table"`
+	Columns   []PGColumn `json:"columns"`
+	Truncated bool       `json:"truncated"`
+}
+
+type PGColumn struct {
+	Name            string `json:"name"`
+	DataType        string `json:"dataType"`
+	Nullable        bool   `json:"nullable"`
+	OrdinalPosition int    `json:"ordinalPosition"`
+}
+
+type QueryResult struct {
+	Columns   []string `json:"columns"`
+	Rows      [][]any  `json:"rows"`
 	Truncated bool     `json:"truncated"`
 }
 
@@ -115,6 +149,22 @@ type GetKeyResult struct {
 	Found    bool    `json:"found"`
 	Value    *string `json:"value,omitempty"`
 	Encoding string  `json:"encoding,omitempty"`
+}
+
+type ScanKeysResult struct {
+	Prefix    string   `json:"prefix"`
+	Keys      []string `json:"keys"`
+	Truncated bool     `json:"truncated"`
+}
+
+type KeyTypeResult struct {
+	Key  string `json:"key"`
+	Type string `json:"type"`
+}
+
+type KeyTTLResult struct {
+	Key        string `json:"key"`
+	TTLSeconds int64  `json:"ttlSeconds"`
 }
 
 type ListJobsResult struct {
@@ -156,4 +206,42 @@ type KubernetesDeployment struct {
 	DesiredReplicas   int32  `json:"desiredReplicas"`
 	ReadyReplicas     int32  `json:"readyReplicas"`
 	AvailableReplicas int32  `json:"availableReplicas"`
+}
+
+type ListPodsResult struct {
+	Namespace string          `json:"namespace"`
+	Pods      []KubernetesPod `json:"pods"`
+	Truncated bool            `json:"truncated"`
+}
+
+type KubernetesPod struct {
+	Name     string `json:"name"`
+	Phase    string `json:"phase"`
+	Ready    bool   `json:"ready"`
+	Restarts int32  `json:"restarts"`
+	NodeName string `json:"nodeName,omitempty"`
+}
+
+type GetEventsResult struct {
+	Namespace string            `json:"namespace"`
+	Events    []KubernetesEvent `json:"events"`
+	Truncated bool              `json:"truncated"`
+}
+
+type KubernetesEvent struct {
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	Reason       string `json:"reason"`
+	InvolvedKind string `json:"involvedKind"`
+	InvolvedName string `json:"involvedName"`
+	Count        int32  `json:"count"`
+	Message      string `json:"message"`
+}
+
+type PodLogsResult struct {
+	Namespace string `json:"namespace"`
+	Pod       string `json:"pod"`
+	Container string `json:"container,omitempty"`
+	Logs      string `json:"logs"`
+	Truncated bool   `json:"truncated"`
 }

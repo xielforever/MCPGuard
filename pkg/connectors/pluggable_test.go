@@ -145,8 +145,8 @@ func TestBuiltinDescriptorsAndProbeDiagnostics(t *testing.T) {
 		}
 		toolCount += len(d.Tools)
 	}
-	if toolCount != 7 {
-		t.Fatalf("expected 7 provider-declared tools across 5 builtins, got %d", toolCount)
+	if toolCount != 16 {
+		t.Fatalf("expected 16 provider-declared tools across 5 builtins, got %d", toolCount)
 	}
 
 	policy, err := connectors.NewEgressPolicy("127.0.0.0/8")

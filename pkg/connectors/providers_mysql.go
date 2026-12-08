@@ -3,7 +3,9 @@ package connectors
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -24,7 +26,7 @@ func validMySQLTableName(name string) bool {
 	return validMySQLIdentifier(name) && !strings.ContainsAny(name, "./\\")
 }
 
-func (p *Providers) readMySQLMetadata(ctx context.Context, def Definition, table string) (any, error) {
+func (p *Providers) openMySQL(def Definition) (*sql.DB, error) {
 	config := def.Config
 	if !validMySQLTableName(config.Database) || config.Port < 1 || config.Port > 65535 {
 		return nil, ErrInput
@@ -48,12 +50,88 @@ func (p *Providers) readMySQLMetadata(ctx context.Context, def Definition, table
 	if err != nil {
 		return nil, ErrInput
 	}
-	db := sql.OpenDB(connector)
+	return sql.OpenDB(connector), nil
+}
+
+func (p *Providers) readMySQLMetadata(ctx context.Context, def Definition, table string) (any, error) {
+	db, err := p.openMySQL(def)
+	if err != nil {
+		return nil, err
+	}
 	defer db.Close()
 	if table == "" {
-		return listMySQLTables(ctx, db, config.Database)
+		return listMySQLTables(ctx, db, def.Config.Database)
 	}
-	return listMySQLColumns(ctx, db, config.Database, table)
+	return listMySQLColumns(ctx, db, def.Config.Database, table)
+}
+
+func (p *Providers) queryMySQL(ctx context.Context, def Definition, query string, limit int) (any, error) {
+	safeSQL, err := validateReadOnlySQL(query)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = DefaultQueryRows
+	}
+	if limit > MaxReadOnlyQueryRows {
+		return nil, ErrInput
+	}
+	db, err := p.openMySQL(def)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, mysqlReadError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	wrapped := fmt.Sprintf("SELECT * FROM (%s) AS _mcpguard_q LIMIT ?", safeSQL)
+	rows, err := tx.QueryContext(ctx, wrapped, limit+1)
+	if err != nil {
+		return nil, mysqlReadError(err)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, mysqlReadError(err)
+	}
+	resultRows := make([][]any, 0)
+	totalBytes := 0
+	truncated := false
+	for rows.Next() {
+		if len(resultRows) >= limit {
+			truncated = true
+			break
+		}
+		rawVals := make([]any, len(columns))
+		ptrs := make([]any, len(columns))
+		for i := range rawVals {
+			ptrs[i] = &rawVals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, ErrUnavailable
+		}
+		for i, v := range rawVals {
+			if bs, ok := v.([]byte); ok {
+				rawVals[i] = string(bs)
+			}
+		}
+		b, err := json.Marshal(rawVals)
+		if err != nil {
+			return nil, ErrUnavailable
+		}
+		if totalBytes+len(b) > MaxReadOnlyQueryBytes {
+			truncated = true
+			break
+		}
+		totalBytes += len(b)
+		resultRows = append(resultRows, rawVals)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mysqlReadError(err)
+	}
+	return QueryResult{Columns: columns, Rows: resultRows, Truncated: truncated}, nil
 }
 
 func listMySQLTables(ctx context.Context, db *sql.DB, database string) (MySQLTablesResult, error) {
@@ -133,7 +211,9 @@ func mysqlReadError(err error) error {
 	var serverError *mysql.MySQLError
 	if errors.As(err, &serverError) {
 		switch serverError.Number {
-		case 1044, 1045, 1049, 1142, 1143: // Account, database, table or column access denied.
+		case 1045:
+			return ErrAuthFailed
+		case 1044, 1049, 1142, 1143: // Account, database, table or column access denied.
 			return ErrDenied
 		}
 	}

@@ -30,10 +30,11 @@ var (
 type Providers struct {
 	policy   *EgressPolicy
 	registry *Registry
+	governor *Governor
 }
 
 func NewProviders(policy *EgressPolicy) *Providers {
-	return &Providers{policy: policy, registry: DefaultRegistry()}
+	return &Providers{policy: policy, registry: DefaultRegistry(), governor: NewGovernor(DefaultGovernanceConfig())}
 }
 
 // NewProvidersWithRegistry constructs Providers backed by a custom Registry.
@@ -41,7 +42,15 @@ func NewProvidersWithRegistry(policy *EgressPolicy, registry *Registry) *Provide
 	if registry == nil {
 		registry = DefaultRegistry()
 	}
-	return &Providers{policy: policy, registry: registry}
+	return &Providers{policy: policy, registry: registry, governor: NewGovernor(DefaultGovernanceConfig())}
+}
+
+// Governor returns the per-connector runtime governor (concurrency, circuit breaker, metrics).
+func (p *Providers) Governor() *Governor {
+	if p == nil {
+		return nil
+	}
+	return p.governor
 }
 
 func (p *Providers) Registry() *Registry {
@@ -290,7 +299,13 @@ func (p *Providers) Execute(ctx context.Context, def Definition, operation strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, providerDeadline)
 	defer cancel()
-	return prov.Execute(ctx, p.policy, def, operation, rawArgs)
+	release, err := p.governor.Acquire(ctx, def.ID, def.Revision)
+	if err != nil {
+		return nil, err
+	}
+	out, err := prov.Execute(ctx, p.policy, def, operation, rawArgs)
+	release(err)
+	return out, err
 }
 
 // Read returns the result type corresponding to the selected read operation.
@@ -308,31 +323,79 @@ func (p *Providers) readBuiltin(ctx context.Context, def Definition, operation s
 	}
 	switch def.Type {
 	case PostgreSQL:
-		if operation == ListTables && arguments == (ReadInput{}) {
-			return p.listTables(ctx, def)
+		switch operation {
+		case ListTables:
+			if arguments == (ReadInput{}) {
+				return p.listTables(ctx, def)
+			}
+		case ListColumns:
+			if arguments == (ReadInput{Table: arguments.Table}) && arguments.Table != "" {
+				return p.listPGColumns(ctx, def, arguments.Table)
+			}
+		case ReadOnlyQuery:
+			if arguments == (ReadInput{SQL: arguments.SQL, Limit: arguments.Limit}) && arguments.SQL != "" {
+				return p.queryPG(ctx, def, arguments.SQL, arguments.Limit)
+			}
 		}
 	case MySQL:
-		if operation == ListTables && arguments == (ReadInput{}) {
-			return p.readMySQLMetadata(ctx, def, "")
-		}
-		if operation == ListColumns && arguments.Key == "" && arguments.JobRef == "" && validMySQLTableName(arguments.Table) {
-			return p.readMySQLMetadata(ctx, def, arguments.Table)
+		switch operation {
+		case ListTables:
+			if arguments == (ReadInput{}) {
+				return p.readMySQLMetadata(ctx, def, "")
+			}
+		case ListColumns:
+			if arguments == (ReadInput{Table: arguments.Table}) && validMySQLTableName(arguments.Table) {
+				return p.readMySQLMetadata(ctx, def, arguments.Table)
+			}
+		case ReadOnlyQuery:
+			if arguments == (ReadInput{SQL: arguments.SQL, Limit: arguments.Limit}) && arguments.SQL != "" {
+				return p.queryMySQL(ctx, def, arguments.SQL, arguments.Limit)
+			}
 		}
 	case Redis:
-		if operation == GetKey && arguments.JobRef == "" && arguments.Table == "" && validText(arguments.Key, MaxRedisKeyBytes) {
-			if !strings.HasPrefix(arguments.Key, def.Config.KeyPrefix) || def.Config.KeyPrefix == "" {
-				return nil, ErrDenied
+		switch operation {
+		case GetKey, KeyType, KeyTTL:
+			if arguments == (ReadInput{Key: arguments.Key}) && validText(arguments.Key, MaxRedisKeyBytes) {
+				if !strings.HasPrefix(arguments.Key, def.Config.KeyPrefix) || def.Config.KeyPrefix == "" {
+					return nil, ErrDenied
+				}
+				switch operation {
+				case GetKey:
+					return p.getKey(ctx, def, arguments.Key)
+				case KeyType:
+					return p.keyType(ctx, def, arguments.Key)
+				case KeyTTL:
+					return p.keyTTL(ctx, def, arguments.Key)
+				}
 			}
-			return p.getKey(ctx, def, arguments.Key)
+		case ScanKeys:
+			if arguments == (ReadInput{Pattern: arguments.Pattern, Count: arguments.Count}) {
+				return p.scanKeys(ctx, def, arguments.Pattern, arguments.Count)
+			}
 		}
 	case Jenkins:
 		if (operation == ListJobs && arguments == (ReadInput{})) ||
-			(operation == DescribeJob && arguments.Key == "" && arguments.Table == "" && validText(arguments.JobRef, 768)) {
+			(operation == DescribeJob && arguments == (ReadInput{JobRef: arguments.JobRef}) && validText(arguments.JobRef, 768)) {
 			return p.readJenkins(ctx, def, operation, arguments.JobRef)
 		}
 	case Kubernetes:
-		if operation == ListDeployments && arguments == (ReadInput{}) {
-			return p.listDeployments(ctx, def)
+		switch operation {
+		case ListDeployments:
+			if arguments == (ReadInput{}) {
+				return p.listDeployments(ctx, def)
+			}
+		case ListPods:
+			if arguments == (ReadInput{}) {
+				return p.listPods(ctx, def)
+			}
+		case GetEvents:
+			if arguments == (ReadInput{}) {
+				return p.getEvents(ctx, def)
+			}
+		case GetPodLogs:
+			if arguments == (ReadInput{Pod: arguments.Pod, Container: arguments.Container, TailLines: arguments.TailLines}) && arguments.Pod != "" {
+				return p.getPodLogs(ctx, def, arguments.Pod, arguments.Container, arguments.TailLines)
+			}
 		}
 	}
 	return nil, ErrInput
