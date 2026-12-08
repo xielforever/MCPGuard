@@ -6,7 +6,7 @@
 
 - [ ] K8s Secret 至少使用 RBAC 限制读取，仅允许 `zhiqi` 命名空间内的工作负载和发布身份
 - [ ] 开启 etcd 静态加密（Secret 不以明文落盘）
-- [ ] `zhiqi-postgres` 只保存 PG 运行账号密码，key 为 `password`
+- [ ] `zhiqi-postgres` 只保存 PG 运行账号密码，key 为 `password`；可用 `scripts/bootstrap-zhiqi.sh` 创建
 - [ ] `zhiqi-runtime` 的 `encryptionKey` 与 `planKey` 必须是两把不同的 32 字节随机值
 - [ ] Nacos 登录账号为只读配置账号，不使用全局管理员
 - [ ] 迁移 DSN 使用独立高权限账号，仅迁移 Job 使用
