@@ -18,3 +18,7 @@ GRANT INSERT,UPDATE,DELETE ON mcpguard.control_groups,mcpguard.group_members,mcp
 GRANT EXECUTE ON FUNCTION mcpguard.has_tool_grant(uuid,uuid,text),mcpguard.has_reviewer_grant(uuid,uuid,text) TO mcpguard_app;
 GRANT INSERT ON mcpguard.connectors,mcpguard.connector_grants,mcpguard.connector_audit TO mcpguard_app;
 GRANT UPDATE(revision,enabled,test_status,tested_at) ON mcpguard.connectors TO mcpguard_app;
+
+GRANT SELECT,INSERT,DELETE ON mcpguard.connector_group_grants TO mcpguard_app;
+GRANT DELETE ON mcpguard.connector_grants TO mcpguard_app;
+GRANT UPDATE(config_ciphertext,probe_code,archived_at) ON mcpguard.connectors TO mcpguard_app;

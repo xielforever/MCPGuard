@@ -23,6 +23,18 @@ type CreateInput struct {
 	RawConfig    json.RawMessage       `json:"-"`
 	Credentials  connector.Credentials `json:"credentials"`
 	PrincipalIDs []string              `json:"principalIds"`
+	GroupIDs     []string              `json:"groupIds,omitempty"`
+}
+
+type UpdateInput struct {
+	Config      connector.Config       `json:"config"`
+	RawConfig   json.RawMessage        `json:"-"`
+	Credentials *connector.Credentials `json:"credentials,omitempty"`
+}
+
+type GrantsInput struct {
+	PrincipalIDs []string `json:"principalIds"`
+	GroupIDs     []string `json:"groupIds,omitempty"`
 }
 
 type Summary struct {
@@ -32,12 +44,15 @@ type Summary struct {
 	Revision   int64          `json:"revision"`
 	Enabled    bool           `json:"enabled"`
 	TestStatus string         `json:"testStatus"`
+	ProbeCode  string         `json:"probeCode,omitempty"`
 	TestedAt   *time.Time     `json:"testedAt,omitempty"`
+	ArchivedAt *time.Time     `json:"archivedAt,omitempty"`
 }
 
 type Event struct {
-	Type     string    `json:"type"`
-	Revision int64     `json:"revision"`
-	ActorID  string    `json:"actorId"`
-	At       time.Time `json:"at"`
+	Type       string    `json:"type"`
+	Revision   int64     `json:"revision"`
+	ActorID    string    `json:"actorId"`
+	DetailCode string    `json:"detailCode,omitempty"`
+	At         time.Time `json:"at"`
 }
