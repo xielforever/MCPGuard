@@ -3,16 +3,23 @@ package connectors
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 )
 
 const (
 	maxDeployments = 100
+	maxPods        = 100
+	maxEvents      = 50
 	maxK8sResponse = 1 << 20
+	maxPodLogBytes = 32 << 10
+	maxPodLogLines = 200
 )
 
-func (p *Providers) listDeployments(ctx context.Context, def Definition) (any, error) {
+func (p *Providers) k8sHTTPGet(ctx context.Context, def Definition, pathSuffix, rawQuery string, maxBytes int64) ([]byte, error) {
 	config := def.Config
 	base, host, err := httpEndpoint(config.BaseURL)
 	if err != nil {
@@ -25,8 +32,8 @@ func (p *Providers) listDeployments(ctx context.Context, def Definition) (any, e
 	if err != nil {
 		return nil, err
 	}
-	base.Path += "/apis/apps/v1/namespaces/" + config.Namespace + "/deployments"
-	base.RawQuery = "limit=100"
+	base.Path += pathSuffix
+	base.RawQuery = rawQuery
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
 	if err != nil {
 		return nil, ErrInput
@@ -47,19 +54,48 @@ func (p *Providers) listDeployments(ctx context.Context, def Definition) (any, e
 	}
 	response, err := client.Do(request)
 	if err != nil {
+		if isEgressErr(err) {
+			return nil, ErrEgressDenied
+		}
 		return nil, ErrUnavailable
 	}
 	defer response.Body.Close()
 	switch response.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+	case http.StatusUnauthorized:
+		return nil, ErrAuthFailed
+	case http.StatusForbidden, http.StatusNotFound:
 		return nil, ErrDenied
 	case http.StatusOK:
 	default:
 		return nil, ErrUnavailable
 	}
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxK8sResponse+1))
-	if err != nil || len(raw) > maxK8sResponse {
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
+	if err != nil || int64(len(raw)) > maxBytes {
 		return nil, ErrUnavailable
+	}
+	return raw, nil
+}
+
+func isEgressErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var urlErr *url.Error
+	if err == ErrEgressDenied {
+		return true
+	}
+	if ue, ok := err.(*url.Error); ok {
+		urlErr = ue
+		return urlErr.Err == ErrEgressDenied
+	}
+	return false
+}
+
+func (p *Providers) listDeployments(ctx context.Context, def Definition) (any, error) {
+	config := def.Config
+	raw, err := p.k8sHTTPGet(ctx, def, "/apis/apps/v1/namespaces/"+config.Namespace+"/deployments", "limit=100", maxK8sResponse)
+	if err != nil {
+		return nil, err
 	}
 	var list struct {
 		APIVersion string `json:"apiVersion"`
@@ -98,5 +134,152 @@ func (p *Providers) listDeployments(ctx context.Context, def Definition) (any, e
 	}
 	return ListDeploymentsResult{
 		Namespace: config.Namespace, Deployments: deployments, Truncated: list.Metadata.Continue != "",
+	}, nil
+}
+
+func (p *Providers) listPods(ctx context.Context, def Definition) (any, error) {
+	config := def.Config
+	raw, err := p.k8sHTTPGet(ctx, def, "/api/v1/namespaces/"+config.Namespace+"/pods", "limit=100", maxK8sResponse)
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+		Metadata   struct {
+			Continue string `json:"continue"`
+		} `json:"metadata"`
+		Items []struct {
+			Metadata struct {
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+			Spec struct {
+				NodeName string `json:"nodeName"`
+			} `json:"spec"`
+			Status struct {
+				Phase             string `json:"phase"`
+				ContainerStatuses []struct {
+					Ready        bool  `json:"ready"`
+					RestartCount int32 `json:"restartCount"`
+				} `json:"containerStatuses"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if json.Unmarshal(raw, &list) != nil || list.APIVersion != "v1" || list.Kind != "PodList" ||
+		list.Items == nil || len(list.Items) > maxPods {
+		return nil, ErrUnavailable
+	}
+	pods := make([]KubernetesPod, 0, len(list.Items))
+	for _, item := range list.Items {
+		if item.Metadata.Namespace != config.Namespace || !dnsName(item.Metadata.Name) {
+			return nil, ErrUnavailable
+		}
+		ready := len(item.Status.ContainerStatuses) > 0
+		var restarts int32
+		for _, cs := range item.Status.ContainerStatuses {
+			if !cs.Ready {
+				ready = false
+			}
+			restarts += cs.RestartCount
+		}
+		pods = append(pods, KubernetesPod{
+			Name:     item.Metadata.Name,
+			Phase:    item.Status.Phase,
+			Ready:    ready,
+			Restarts: restarts,
+			NodeName: item.Spec.NodeName,
+		})
+	}
+	return ListPodsResult{
+		Namespace: config.Namespace, Pods: pods, Truncated: list.Metadata.Continue != "",
+	}, nil
+}
+
+func (p *Providers) getEvents(ctx context.Context, def Definition) (any, error) {
+	config := def.Config
+	raw, err := p.k8sHTTPGet(ctx, def, "/api/v1/namespaces/"+config.Namespace+"/events", fmt.Sprintf("limit=%d", maxEvents), maxK8sResponse)
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+		Metadata   struct {
+			Continue string `json:"continue"`
+		} `json:"metadata"`
+		Items []struct {
+			Metadata struct {
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+			Type           string `json:"type"`
+			Reason         string `json:"reason"`
+			Message        string `json:"message"`
+			Count          int32  `json:"count"`
+			InvolvedObject struct {
+				Kind string `json:"kind"`
+				Name string `json:"name"`
+			} `json:"involvedObject"`
+		} `json:"items"`
+	}
+	if json.Unmarshal(raw, &list) != nil || list.APIVersion != "v1" || list.Kind != "EventList" ||
+		list.Items == nil || len(list.Items) > maxEvents {
+		return nil, ErrUnavailable
+	}
+	events := make([]KubernetesEvent, 0, len(list.Items))
+	for _, item := range list.Items {
+		if item.Metadata.Namespace != config.Namespace {
+			return nil, ErrUnavailable
+		}
+		msg := item.Message
+		if len(msg) > 512 {
+			msg = msg[:512]
+		}
+		events = append(events, KubernetesEvent{
+			Name:         item.Metadata.Name,
+			Type:         item.Type,
+			Reason:       item.Reason,
+			InvolvedKind: item.InvolvedObject.Kind,
+			InvolvedName: item.InvolvedObject.Name,
+			Count:        item.Count,
+			Message:      msg,
+		})
+	}
+	return GetEventsResult{
+		Namespace: config.Namespace, Events: events, Truncated: list.Metadata.Continue != "",
+	}, nil
+}
+
+func (p *Providers) getPodLogs(ctx context.Context, def Definition, pod, container string, tailLines int) (any, error) {
+	if !dnsName(pod) {
+		return nil, ErrInput
+	}
+	if container != "" && !dnsLabel.MatchString(container) {
+		return nil, ErrInput
+	}
+	if tailLines <= 0 {
+		tailLines = 50
+	}
+	if tailLines > maxPodLogLines {
+		return nil, ErrInput
+	}
+	q := url.Values{}
+	q.Set("tailLines", strconv.Itoa(tailLines))
+	q.Set("limitBytes", strconv.Itoa(maxPodLogBytes))
+	if container != "" {
+		q.Set("container", container)
+	}
+	config := def.Config
+	raw, err := p.k8sHTTPGet(ctx, def, "/api/v1/namespaces/"+config.Namespace+"/pods/"+pod+"/log", q.Encode(), maxPodLogBytes)
+	if err != nil {
+		return nil, err
+	}
+	return PodLogsResult{
+		Namespace: config.Namespace,
+		Pod:       pod,
+		Container: container,
+		Logs:      string(raw),
+		Truncated: len(raw) >= maxPodLogBytes,
 	}, nil
 }
