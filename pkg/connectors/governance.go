@@ -254,6 +254,23 @@ func (g *Governor) Evict(connectorID string) {
 	closeAll(toClose)
 }
 
+// Close evicts and closes all cached resources across all connectors.
+func (g *Governor) Close() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	var toClose []io.Closer
+	for id, st := range g.states {
+		for _, c := range st.pooled {
+			toClose = append(toClose, c)
+		}
+		delete(g.states, id)
+	}
+	g.mu.Unlock()
+	closeAll(toClose)
+}
+
 // Metrics returns the sanitized runtime metrics for connectorID.
 func (g *Governor) Metrics(connectorID string) (ConnectorMetrics, bool) {
 	if g == nil {
