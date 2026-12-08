@@ -20,7 +20,7 @@
     {label: '通知与设置', glyph: 'settings', eyebrow: '通知与接入 / SETTINGS',
       description: '查看通知投递和当前身份接入方式。', render: renderSettings}
   ];
-  const tools = ['pg.update_demo_note', 'redis.get_demo_note', 'redis.set_demo_note', 'directory.get_demo_office', 'inventory.reserve_demo'];
+  const tools = ['pg.update_demo_note', 'redis.get_demo_note', 'redis.set_demo_note', 'directory.get_demo_office', 'inventory.reserve_demo', 'k8s.rollout_restart'];
   const connectorTypes = [
     {value: 'postgresql', label: 'PostgreSQL', port: 5432}, {value: 'mysql', label: 'MySQL', port: 3306},
     {value: 'redis', label: 'Redis', port: 6379},
@@ -30,7 +30,16 @@
     NOT_TESTED: ['待测试', 'neutral'], PASSED: ['测试通过', 'success'], FAILED: ['测试失败', 'danger']
   };
   const connectorEvents = {
-    CREATED: '新增', TEST_PASSED: '测试通过', TEST_FAILED: '测试失败', ENABLED: '启用', DISABLED: '停用'
+    CREATED: '新增', TEST_PASSED: '测试通过', TEST_FAILED: '测试失败', ENABLED: '启用', DISABLED: '停用',
+    UPDATED: '更新配置', GRANTS_UPDATED: '更新授权', ARCHIVED: '归档'
+  };
+  const connectorProbeCodes = {
+    OK: '连接正常', DNS_FAILED: 'DNS 解析失败', EGRESS_DENIED: '出口策略拦截',
+    TLS_FAILED: 'TLS/证书失败', AUTH_FAILED: '认证失败', PERMISSION_DENIED: '权限不足',
+    TIMEOUT: '连接超时', UNREACHABLE: '目标不可达', PROTOCOL_ERROR: '协议不兼容'
+  };
+  const circuitStates = {
+    CLOSED: ['正常', 'success'], OPEN: ['熔断中', 'danger'], HALF_OPEN: ['半开探测', 'warning']
   };
   const actionStates = new Set(Object.keys(globalThis.MCPGuardUIStateLabels.action));
   let snapshot = null, csrf = '', epoch = 0, page = 0, detail = null, selectedID = '';
@@ -327,56 +336,182 @@
     })));
   }
   function renderConnectors(parent) {
-    const audit = el('div');
-    audit.hidden = true;
-    audit.setAttribute('aria-live', 'polite');
-    let auditSequence = 0;
+    const drawer = el('div');
+    drawer.hidden = true;
+    drawer.setAttribute('aria-live', 'polite');
+    let drawerSeq = 0;
+
     async function showAudit(connector) {
-      const expected = epoch, sequence = ++auditSequence;
-      audit.hidden = false;
-      audit.replaceChildren(notice('正在读取连接器审计…'));
+      const expected = epoch, sequence = ++drawerSeq;
+      drawer.hidden = false;
+      drawer.replaceChildren(notice('正在读取连接器审计…'));
       try {
         const result = await api('api/connectors/' + encodeURIComponent(connector.id) + '/events', {}, expected);
-        if (!audit.isConnected || sequence !== auditSequence) return;
-        audit.replaceChildren(listPanel(connector.name + ' · 审计', '', ['事件', '版本', '操作人', '时间'], result.events.map(event => [
-          connectorEvents[event.type.replace(/^CONNECTOR_/, '')] || '连接器状态变更', String(event.revision),
+        if (!drawer.isConnected || sequence !== drawerSeq) return;
+        drawer.replaceChildren(listPanel(connector.name + ' · 审计', '', ['事件', '诊断码', '版本', '操作人', '时间'], result.events.map(event => [
+          connectorEvents[event.type.replace(/^CONNECTOR_/, '')] || '连接器状态变更',
+          event.detailCode ? (connectorProbeCodes[event.detailCode] || event.detailCode) : '—',
+          String(event.revision),
           identityName(event.actorId), ui.date(event.at)
         ])));
       } catch (error) {
-        if (!error.silent && audit.isConnected && sequence === auditSequence) {
-          audit.replaceChildren(notice(ui.errorText(error), 'warning'));
+        if (!error.silent && drawer.isConnected && sequence === drawerSeq) {
+          drawer.replaceChildren(notice(ui.errorText(error), 'warning'));
         }
         throw error;
       }
     }
+
+    async function showMetrics() {
+      const expected = epoch, sequence = ++drawerSeq;
+      drawer.hidden = false;
+      drawer.replaceChildren(notice('正在读取运行时治理指标…'));
+      try {
+        const result = await api('api/connectors/metrics', {}, expected);
+        if (!drawer.isConnected || sequence !== drawerSeq) return;
+        const list = Array.isArray(result.metrics) ? result.metrics : [];
+        const nameById = id => snapshot.connectors.find(c => c.id === id)?.name || ui.shortID(id);
+        drawer.replaceChildren(listPanel('连接器运行时治理指标', '展示并发占用、请求与错误计数、熔断器状态及版本化连接池数。',
+          ['连接器', '熔断状态', '活跃并发', '总请求', '错误数', '连接池'],
+          list.map(m => {
+            const [clabel, ctone] = circuitStates[m.circuitState] || [m.circuitState || '正常', 'neutral'];
+            return [nameById(m.connectorId), badge(clabel, ctone), String(m.activeRequests ?? 0),
+              String(m.totalRequests ?? 0), String(m.totalErrors ?? 0), String(m.pooledResources ?? 0)];
+          })));
+      } catch (error) {
+        if (!error.silent && drawer.isConnected && sequence === drawerSeq) {
+          drawer.replaceChildren(notice(ui.errorText(error), 'warning'));
+        }
+        throw error;
+      }
+    }
+
+    function showEdit(connector) {
+      drawerSeq++;
+      drawer.hidden = false;
+      let connection;
+      const form = ui.form(connector.name + ' · 编辑配置与轮换凭据', '仅停用态可编辑。保存后会重置测试状态并递增版本号；凭据留空则保留原凭据。', '保存修改', async () => {
+        const expected = epoch;
+        if (pending) throw new PublicError('上一项提交尚未确认，请先处理。');
+        const payload = {config: connection.readConfig()};
+        const creds = connection.readCredentials();
+        if (creds.secret || creds.username) payload.credentials = creds;
+        connection.clearSecret();
+        await submitCommand({
+          path: 'api/connectors/' + encodeURIComponent(connector.id),
+          method: 'PUT',
+          body: JSON.stringify(payload),
+          revision: connector.revision,
+          label: '更新连接器配置',
+          success: '已更新配置，请重新测试连接。',
+          target: connector.name,
+          key: crypto.randomUUID(),
+          epoch: expected
+        });
+      });
+      const fields = el('div', null, 'connector-fields');
+      form.fields.append(fields);
+      connection = renderConnectorFields(fields, connector.type, {editing: true});
+      drawer.replaceChildren(form.element);
+    }
+
+    function showGrants(connector) {
+      drawerSeq++;
+      drawer.hidden = false;
+      const users = snapshot.users.filter(user => user.enabled && user.canRead);
+      const groups = (snapshot.groups || []).filter(group => group.enabled);
+      const form = ui.form(connector.name + ' · 授权管理', '支持同时勾选直连 MCP 用户与用户组，提交将原子替换当前授权。', '保存授权', async () => {
+        const expected = epoch;
+        if (pending) throw new PublicError('上一项提交尚未确认，请先处理。');
+        const principalIds = userChecks.filter(i => i.checked).map(i => i.value);
+        const groupIds = groupChecks.filter(i => i.checked).map(i => i.value);
+        if (principalIds.length === 0 && groupIds.length === 0) {
+          throw new PublicError('请至少勾选一位 MCP 用户或一个用户组。', 400);
+        }
+        await submitCommand({
+          path: 'api/connectors/' + encodeURIComponent(connector.id) + '/grants',
+          method: 'PUT',
+          body: JSON.stringify({principalIds, groupIds}),
+          revision: connector.revision,
+          label: '更新连接器授权',
+          success: '已更新连接器授权。',
+          target: connector.name,
+          key: crypto.randomUUID(),
+          epoch: expected
+        });
+      });
+      const userBox = el('fieldset', null, 'connector-audience');
+      userBox.append(el('legend', '直连 MCP 用户'));
+      const userList = el('div', null, 'connector-users');
+      userBox.append(userList);
+      const userChecks = users.map(u => {
+        const input = field(userList, u.name, 'checkbox');
+        input.value = u.id;
+        return input;
+      });
+      form.fields.append(userBox);
+      let groupChecks = [];
+      if (groups.length > 0) {
+        const groupBox = el('fieldset', null, 'connector-audience');
+        groupBox.append(el('legend', '授权用户组'));
+        const groupList = el('div', null, 'connector-users');
+        groupBox.append(groupList);
+        groupChecks = groups.map(g => {
+          const input = field(groupList, g.name, 'checkbox');
+          input.value = g.id;
+          return input;
+        });
+        form.fields.append(groupBox);
+      }
+      drawer.replaceChildren(form.element);
+    }
+
     const rows = snapshot.connectors.map(connector => {
       const [label, tone] = connectorTestStates[connector.testStatus] || ['状态待核对', 'neutral'];
+      const statusCell = el('div', null, 'table-actions');
+      statusCell.append(badge(label, tone));
+      if (connector.probeCode && connector.probeCode !== 'OK') {
+        statusCell.append(badge(connectorProbeCodes[connector.probeCode] || connector.probeCode, 'warning'));
+      }
       const actions = el('div', null, 'table-actions');
       const toggleLabel = connector.enabled ? '停用' : '启用';
       const test = button('测试连接', trigger => connectorCommand(connector, 'test', trigger), {small: true});
       const toggle = button(toggleLabel, trigger => connectorCommand(connector, 'toggle', trigger), {small: true});
+      const edit = button('编辑', () => showEdit(connector), {small: true});
+      const grants = button('授权', () => showGrants(connector), {small: true});
+      const archive = button('归档', trigger => connectorCommand(connector, 'archive', trigger), {small: true});
       const history = button('审计', () => showAudit(connector), {small: true});
       test.disabled = connector.enabled;
-      if (connector.enabled) test.title = '停用后可重新测试';
+      edit.disabled = connector.enabled;
+      archive.disabled = connector.enabled;
+      if (connector.enabled) {
+        test.title = '停用后可重新测试';
+        edit.title = '停用后可编辑配置';
+        archive.title = '停用后可归档';
+      }
       toggle.disabled = !connector.enabled && connector.testStatus !== 'PASSED';
-      for (const [control, action] of [[test, '测试连接'], [toggle, toggleLabel], [history, '查看审计']]) {
+      for (const [control, action] of [[test, '测试连接'], [toggle, toggleLabel], [edit, '编辑配置'], [grants, '管理授权'], [archive, '归档'], [history, '查看审计']]) {
         control.setAttribute('aria-label', action + ' ' + connector.name);
       }
-      actions.append(test, toggle, history);
+      actions.append(test, toggle, edit, grants, archive, history);
       const type = connectorTypes.find(item => item.value === connector.type);
       const name = el('span', connector.name);
       name.dataset.connectorId = connector.id;
-      return [name, type?.label || connector.type, badge(label, tone),
+      return [name, type?.label || connector.type, statusCell,
         connector.testedAt ? ui.date(connector.testedAt) : '—',
         boolBadge(connector.enabled, '已启用', '已停用'), actions];
     });
-    parent.append(listPanel('连接器', '新建后先测试连接，再启用给所选 MCP 用户。', ['名称', '类型', '测试状态', '最近测试', '启停状态', '操作'], rows), audit);
+    const connectorPanel = listPanel('连接器', '新建后先测试连接，再启用给所选 MCP 用户或用户组。', ['名称', '类型', '测试状态', '最近测试', '启停状态', '操作'], rows);
+    const metricsBtn = button('查看运行时指标', () => showMetrics(), {small: true});
+    connectorPanel.append(metricsBtn);
+    parent.append(connectorPanel, drawer);
     renderConnectorForm(parent);
   }
   function renderConnectorForm(parent) {
     const users = snapshot.users.filter(user => user.enabled && user.canRead);
-    if (users.length === 0) {
-      parent.append(notice('没有可授权的 MCP 用户。请在「用户与权限」核对现有身份及业务权限。', 'warning'));
+    const groups = (snapshot.groups || []).filter(group => group.enabled);
+    if (users.length === 0 && groups.length === 0) {
+      parent.append(notice('没有可授权的 MCP 用户或用户组。请在「用户与权限」核对现有身份及业务权限。', 'warning'));
       return;
     }
     let connection;
@@ -384,7 +519,8 @@
       const expected = epoch;
       if (pending) throw new PublicError('上一项提交尚未确认，请先处理。');
       const principalIds = access.filter(input => input.checked).map(input => input.value);
-      if (principalIds.length === 0) throw new PublicError('请至少勾选一位可使用此连接器的 MCP 用户。', 400);
+      const groupIds = groupAccess.filter(input => input.checked).map(input => input.value);
+      if (principalIds.length === 0 && groupIds.length === 0) throw new PublicError('请至少勾选一位 MCP 用户或一个用户组。', 400);
       const connectorName = name.value.trim();
       if (!connectorName) throw new PublicError('请输入连接器名称。', 400);
       let request;
@@ -392,7 +528,7 @@
         request = api('api/connectors', {
           method: 'POST',
           headers: {'Idempotency-Key': crypto.randomUUID()},
-          body: JSON.stringify({name: connectorName, type: type.value, principalIds,
+          body: JSON.stringify({name: connectorName, type: type.value, principalIds, groupIds,
             config: connection.readConfig(), credentials: connection.readCredentials()})
         }, expected);
       } finally {
@@ -428,6 +564,19 @@
       return input;
     });
     form.fields.append(audience);
+    let groupAccess = [];
+    if (groups.length > 0) {
+      const groupBox = el('fieldset', null, 'connector-audience');
+      groupBox.append(el('legend', '可使用此连接器的用户组（可选）'));
+      const groupList = el('div', null, 'connector-users');
+      groupBox.append(groupList);
+      groupAccess = groups.map(group => {
+        const input = field(groupList, group.name, 'checkbox');
+        input.value = group.id;
+        return input;
+      });
+      form.fields.append(groupBox);
+    }
     function refreshFields() {
       connection?.clearSecret();
       fields.replaceChildren();
@@ -437,7 +586,8 @@
     refreshFields();
     parent.append(form.element);
   }
-  function renderConnectorFields(parent, type) {
+  function renderConnectorFields(parent, type, opts = {}) {
+    const editing = Boolean(opts.editing);
     const config = [];
     const credentials = [];
     function input(list, key, label, kind, options) {
@@ -462,7 +612,7 @@
       input(config, 'schema', 'Schema', 'text', {required: true, maxLength: 63});
     } else if (type === 'mysql') {
       input(config, 'database', '数据库', 'text', {required: true, maxLength: 64,
-        hint: '只开放该数据库的表目录和字段结构。'});
+        hint: '兼容 MySQL 5.6 / 5.7 / 8.0+；只开放该数据库的表目录与受限只读查询。'});
     } else if (type === 'redis') {
       input(config, 'keyPrefix', '允许的键前缀', 'text', {required: true, maxLength: 256});
       input(config, 'probeKey', '用于测试的键', 'text', {required: true, maxLength: 1024, hint: '使用已存在且符合允许前缀的键。'});
@@ -470,14 +620,17 @@
       input(config, 'folder', '任务目录', 'text', {required: true, maxLength: 512, value: '/', hint: '使用 / 表示根目录。'});
       input(config, 'allowBuilds', '允许提交构建审批', 'checkbox', {hint: '仅具备受控构建权限的 MCP 用户可提交，构建仍需由独立审批人批准。'});
     } else {
-      input(config, 'namespace', '只读命名空间', 'text', {required: true, maxLength: 63});
+      input(config, 'namespace', '命名空间', 'text', {required: true, maxLength: 63});
+      input(config, 'allowRestarts', '允许受控滚动重启', 'checkbox', {hint: '仅具备 k8s.rollout_restart 权限的 MCP 用户可提交，仍需独立审批人批准。'});
     }
     if (type !== 'kubernetes') {
-      const user = input(credentials, 'username', '服务账号', 'text', {required: true, maxLength: 256});
+      const userRequired = !editing && type !== 'redis';
+      const userHint = type === 'redis' ? 'Redis 5.x 无 ACL 时可留空，6.0+ 填写 ACL 用户名。' : undefined;
+      const user = input(credentials, 'username', '服务账号', 'text', {required: userRequired, maxLength: 256, hint: userHint});
       user.autocomplete = 'off';
     }
     const secretLabel = defaultPort ? '密码' : type === 'jenkins' ? 'API Token' : 'Bearer Token';
-    const secret = input(credentials, 'secret', secretLabel, 'password', {required: true, maxLength: type === 'jenkins' ? 1024 : 8192});
+    const secret = input(credentials, 'secret', editing ? secretLabel + '（留空保留原凭据）' : secretLabel, 'password', {required: !editing, maxLength: type === 'jenkins' ? 1024 : 8192});
     secret.autocomplete = 'new-password';
     const certificate = input(config, 'caCertificate', 'CA 证书（可选）', 'textarea', {hint: '仅在使用私有 CA 时填写 PEM 证书。', maxLength: 16384});
     if (tls) {
@@ -496,20 +649,24 @@
   }
   async function connectorCommand(connector, action, trigger) {
     const expected = epoch, path = 'api/connectors/' + encodeURIComponent(connector.id);
-    const test = action === 'test', enabled = !connector.enabled;
-    const label = test ? '测试连接' : enabled ? '启用连接器' : '停用连接器';
+    const test = action === 'test', archive = action === 'archive', enabled = !connector.enabled;
+    const label = test ? '测试连接' : archive ? '归档连接器' : enabled ? '启用连接器' : '停用连接器';
     if (!test) {
       const confirmed = await ui.confirm({
         title: label, details: [['连接器', connector.name], ['配置版本', connector.revision]],
-        confirmLabel: enabled ? '确认启用' : '确认停用', returnTo: trigger, canRestore: () => epoch === expected
+        notice: archive ? '归档后连接器将不可用且释放名称，历史审计保留。' : undefined,
+        confirmLabel: archive ? '确认归档' : enabled ? '确认启用' : '确认停用', returnTo: trigger, canRestore: () => epoch === expected
       });
       assertEpoch(expected);
       if (!confirmed) return;
     }
     await submitCommand({
-      path: test ? path + '/test' : path, method: test ? 'POST' : 'PATCH',
-      body: test ? '{}' : JSON.stringify({enabled}), revision: connector.revision,
-      label, success: test ? '已记录连接测试结果。' : enabled ? '连接器已启用。' : '连接器已停用。',
+      path: test ? path + '/test' : path,
+      method: test ? 'POST' : archive ? 'DELETE' : 'PATCH',
+      body: test ? '{}' : archive ? undefined : JSON.stringify({enabled}),
+      revision: connector.revision,
+      label,
+      success: test ? '已记录连接测试结果。' : archive ? '连接器已归档。' : enabled ? '连接器已启用。' : '连接器已停用。',
       target: connector.name, key: crypto.randomUUID(), epoch: expected
     });
   }
