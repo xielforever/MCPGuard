@@ -61,6 +61,7 @@ type Config struct {
 	BaseURL       string `json:"baseUrl,omitempty"`
 	Folder        string `json:"folder,omitempty"`
 	AllowBuilds   bool   `json:"allowBuilds,omitempty"`
+	AllowRestarts bool   `json:"allowRestarts,omitempty"`
 	Namespace     string `json:"namespace,omitempty"`
 }
 
@@ -244,4 +245,10 @@ type PodLogsResult struct {
 	Container string `json:"container,omitempty"`
 	Logs      string `json:"logs"`
 	Truncated bool   `json:"truncated"`
+}
+
+type RolloutRestartResult struct {
+	Namespace   string `json:"namespace"`
+	Deployment  string `json:"deployment"`
+	RestartedAt string `json:"restartedAt"`
 }

@@ -85,6 +85,7 @@ type ProviderDescriptor struct {
 	CredentialFields []FieldSpec `json:"credentialFields"`
 	Tools            []ToolSpec  `json:"tools"`
 	SupportsBuilds   bool        `json:"supportsBuilds,omitempty"`
+	SupportsRestarts bool        `json:"supportsRestarts,omitempty"`
 }
 
 // Provider is the pluggable backend contract for connector validation,
@@ -95,6 +96,12 @@ type Provider interface {
 	Validate(ctx context.Context, egress *EgressPolicy, rawConfig json.RawMessage, credentials Credentials) (json.RawMessage, error)
 	Probe(ctx context.Context, egress *EgressPolicy, def Definition) ProbeResult
 	Execute(ctx context.Context, egress *EgressPolicy, def Definition, operation string, rawArgs json.RawMessage) (any, error)
+}
+
+// KubernetesRolloutProvider is an optional capability implemented by Kubernetes
+// providers to execute approved rollout restarts.
+type KubernetesRolloutProvider interface {
+	RestartDeployment(ctx context.Context, egress *EgressPolicy, def Definition, deployment string) (RolloutRestartResult, error)
 }
 
 // JenkinsBuildProvider is an optional capability implemented by providers that

@@ -165,10 +165,16 @@ func (p *Providers) validateBuiltinConfig(ctx context.Context, kind Kind, config
 	if !validText(credentials.Secret, 8192) {
 		return Config{}, ErrInput
 	}
-	if kind != Kubernetes && !validText(credentials.Username, 256) {
+	if kind != Kubernetes && kind != Redis && !validText(credentials.Username, 256) {
+		return Config{}, ErrInput
+	}
+	if kind == Redis && credentials.Username != "" && !validText(credentials.Username, 256) {
 		return Config{}, ErrInput
 	}
 	if config.AllowBuilds && kind != Jenkins {
+		return Config{}, ErrInput
+	}
+	if config.AllowRestarts && kind != Kubernetes {
 		return Config{}, ErrInput
 	}
 	var host string
@@ -303,7 +309,7 @@ func (p *Providers) Execute(ctx context.Context, def Definition, operation strin
 	if err != nil {
 		return nil, err
 	}
-	out, err := prov.Execute(ctx, p.policy, def, operation, rawArgs)
+	out, err := prov.Execute(withGovernor(ctx, p.governor), p.policy, def, operation, rawArgs)
 	release(err)
 	return out, err
 }
@@ -489,4 +495,30 @@ func jenkinsReadError(err error) error {
 	default:
 		return ErrUnavailable
 	}
+}
+
+// RestartKubernetesDeployment executes a controlled rollout restart on a
+// restart-enabled Kubernetes connector. The caller must authorize and approve
+// the action before invoking this method.
+func (p *Providers) RestartKubernetesDeployment(ctx context.Context, def Definition, deployment string) (RolloutRestartResult, error) {
+	if p == nil || p.policy == nil {
+		return RolloutRestartResult{}, ErrUnavailable
+	}
+	prov, ok := p.Registry().Get(def.Type)
+	if !ok {
+		return RolloutRestartResult{}, ErrDenied
+	}
+	rp, ok := prov.(KubernetesRolloutProvider)
+	if !ok {
+		return RolloutRestartResult{}, ErrDenied
+	}
+	ctx, cancel := context.WithTimeout(ctx, providerDeadline)
+	defer cancel()
+	release, err := p.governor.Acquire(ctx, def.ID, def.Revision)
+	if err != nil {
+		return RolloutRestartResult{}, err
+	}
+	out, err := rp.RestartDeployment(withGovernor(ctx, p.governor), p.policy, def, deployment)
+	release(err)
+	return out, err
 }
