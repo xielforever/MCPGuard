@@ -520,4 +520,7 @@ func (g *Gateway) Close() {
 	for session := range g.MCP.Sessions() {
 		_ = session.Close()
 	}
+	if g.connectors != nil && g.connectors.providers != nil {
+		g.connectors.providers.Governor().Close()
+	}
 }

@@ -366,6 +366,9 @@ func (rt *connectorRuntime) consoleCommand(ctx context.Context, w http.ResponseW
 	}
 	parts := strings.Split(strings.TrimPrefix(tail, "/"), "/")
 	id := parts[0]
+	if len(parts) == 1 && r.Method == http.MethodGet {
+		return rt.registry.GetAdmin(ctx, p, id)
+	}
 	if len(parts) == 2 && parts[1] == "events" && r.Method == http.MethodGet {
 		events, err := rt.registry.Events(ctx, p, id)
 		return map[string]any{"events": events}, err

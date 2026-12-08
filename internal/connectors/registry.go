@@ -203,6 +203,79 @@ func (r *Registry) ListAdmin(ctx context.Context, p metadata.Principal) ([]Summa
 	return r.list(ctx, p, true)
 }
 
+// GetAdmin returns one connector's metadata, non-secret configuration, and
+// current principal/group grants for console edit/grant pre-population.
+func (r *Registry) GetAdmin(ctx context.Context, p metadata.Principal, id string) (Detail, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return Detail{}, ErrInput
+	}
+	tx, _, err := r.begin(ctx, p, true, false)
+	if err != nil {
+		return Detail{}, err
+	}
+	defer rollback(tx)
+	query := "SELECT " + r.summarySelect() + ",c.config_ciphertext FROM mcpguard.connectors c WHERE c.org_id=$1 AND c.id=$2"
+	if r.lifecycleAvailable {
+		query += " AND c.archived_at IS NULL"
+	}
+	var ciphertext []byte
+	summary, err := r.scanSummary(tx.QueryRow(ctx, query, p.OrgID, id), &ciphertext)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Detail{}, ErrNotFound
+	}
+	if err != nil {
+		return Detail{}, ErrUnavailable
+	}
+	def, err := r.definition(p.OrgID, summary, ciphertext)
+	if err != nil {
+		return Detail{}, ErrUnavailable
+	}
+	rawCfg := def.RawConfig
+	if len(rawCfg) == 0 {
+		rawCfg, err = json.Marshal(def.Config)
+		if err != nil {
+			return Detail{}, ErrUnavailable
+		}
+	}
+	principalIDs := make([]string, 0)
+	rows, err := tx.Query(ctx, `SELECT principal_id::text FROM mcpguard.connector_grants WHERE org_id=$1 AND connector_id=$2 ORDER BY principal_id`, p.OrgID, id)
+	if err != nil {
+		return Detail{}, ErrUnavailable
+	}
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			rows.Close()
+			return Detail{}, ErrUnavailable
+		}
+		principalIDs = append(principalIDs, pid)
+	}
+	rows.Close()
+	if rows.Err() != nil {
+		return Detail{}, ErrUnavailable
+	}
+	groupIDs := make([]string, 0)
+	if r.lifecycleAvailable {
+		grows, err := tx.Query(ctx, `SELECT group_id::text FROM mcpguard.connector_group_grants WHERE org_id=$1 AND connector_id=$2 ORDER BY group_id`, p.OrgID, id)
+		if err != nil {
+			return Detail{}, ErrUnavailable
+		}
+		for grows.Next() {
+			var gid string
+			if err := grows.Scan(&gid); err != nil {
+				grows.Close()
+				return Detail{}, ErrUnavailable
+			}
+			groupIDs = append(groupIDs, gid)
+		}
+		grows.Close()
+		if grows.Err() != nil {
+			return Detail{}, ErrUnavailable
+		}
+	}
+	return Detail{Summary: summary, Config: rawCfg, PrincipalIDs: principalIDs, GroupIDs: groupIDs}, nil
+}
+
 func (r *Registry) IsAdmin(ctx context.Context, p metadata.Principal) (bool, error) {
 	tx, _, err := r.begin(ctx, p, true, false)
 	if errors.Is(err, ErrDenied) {
