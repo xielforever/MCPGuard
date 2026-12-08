@@ -3,6 +3,7 @@ package connectors
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/netip"
@@ -24,13 +25,33 @@ var (
 	bearerToken = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 )
 
-// Providers applies endpoint and egress policy to stored connector scopes.
+// Providers applies endpoint and egress policy to stored connector scopes
+// through a pluggable Provider Registry.
 type Providers struct {
-	policy *EgressPolicy
+	policy   *EgressPolicy
+	registry *Registry
 }
 
 func NewProviders(policy *EgressPolicy) *Providers {
-	return &Providers{policy: policy}
+	return &Providers{policy: policy, registry: DefaultRegistry()}
+}
+
+// NewProvidersWithRegistry constructs Providers backed by a custom Registry.
+func NewProvidersWithRegistry(policy *EgressPolicy, registry *Registry) *Providers {
+	if registry == nil {
+		registry = DefaultRegistry()
+	}
+	return &Providers{policy: policy, registry: registry}
+}
+
+func (p *Providers) Registry() *Registry {
+	if p == nil {
+		return nil
+	}
+	if p.registry == nil {
+		return DefaultRegistry()
+	}
+	return p.registry
 }
 
 func validText(value string, maxBytes int) bool {
@@ -95,14 +116,43 @@ func httpEndpoint(value string) (*url.URL, string, error) {
 	return base, host, nil
 }
 
-// Validate normalizes the public fields and validates egress without contacting
-// a backend or using any credential.
-func (p *Providers) Validate(ctx context.Context, kind Kind, config Config, credentials Credentials) (Config, error) {
+// ValidateRaw dispatches configuration validation to the registered Provider
+// for kind without contacting a backend or using any credential.
+func (p *Providers) ValidateRaw(ctx context.Context, kind Kind, rawConfig json.RawMessage, credentials Credentials) (json.RawMessage, error) {
 	if p == nil || p.policy == nil {
-		return Config{}, ErrUnavailable
+		return nil, ErrUnavailable
+	}
+	prov, ok := p.Registry().Get(kind)
+	if !ok {
+		return nil, ErrInput
 	}
 	ctx, cancel := context.WithTimeout(ctx, providerDeadline)
 	defer cancel()
+	return prov.Validate(ctx, p.policy, rawConfig, credentials)
+}
+
+// Validate normalizes the public fields of a built-in Config and validates
+// egress without contacting a backend or using any credential.
+func (p *Providers) Validate(ctx context.Context, kind Kind, config Config, credentials Credentials) (Config, error) {
+	raw, err := json.Marshal(config)
+	if err != nil {
+		return Config{}, ErrInput
+	}
+	normalized, err := p.ValidateRaw(ctx, kind, raw, credentials)
+	if err != nil {
+		return Config{}, err
+	}
+	var out Config
+	if err := json.Unmarshal(normalized, &out); err != nil {
+		return Config{}, ErrInput
+	}
+	return out, nil
+}
+
+func (p *Providers) validateBuiltinConfig(ctx context.Context, kind Kind, config Config, credentials Credentials) (Config, error) {
+	if p == nil || p.policy == nil {
+		return Config{}, ErrUnavailable
+	}
 	if !validText(credentials.Secret, 8192) {
 		return Config{}, ErrInput
 	}
@@ -192,33 +242,70 @@ func (p *Providers) tlsConfig(host string, config Config) (*tls.Config, error) {
 	return nil, nil
 }
 
+// ProbeDetail runs the registered provider's connectivity probe and returns a
+// sanitized diagnostic code.
+func (p *Providers) ProbeDetail(ctx context.Context, def Definition) ProbeResult {
+	if p == nil || p.policy == nil {
+		return ProbeResult{OK: false, Code: ProbeUnavailable}
+	}
+	prov, ok := p.Registry().Get(def.Type)
+	if !ok {
+		return ProbeResult{OK: false, Code: ProbeInvalidInput}
+	}
+	ctx, cancel := context.WithTimeout(ctx, providerDeadline)
+	defer cancel()
+	return prov.Probe(ctx, p.policy, def)
+}
+
 // Probe checks the backend by performing its scoped read.
 func (p *Providers) Probe(ctx context.Context, def Definition) error {
-	var operation string
-	arguments := ReadInput{}
-	switch def.Type {
-	case PostgreSQL, MySQL:
-		operation = ListTables
-	case Redis:
-		operation, arguments.Key = GetKey, def.Config.ProbeKey
-	case Jenkins:
-		operation = ListJobs
-	case Kubernetes:
-		operation = ListDeployments
-	default:
-		return ErrInput
+	res := p.ProbeDetail(ctx, def)
+	if res.OK {
+		return nil
 	}
-	_, err := p.Read(ctx, def, operation, arguments)
-	return err
+	switch res.Code {
+	case ProbeInvalidInput:
+		return ErrInput
+	case ProbeEgressDenied:
+		return ErrEgressDenied
+	case ProbeAuthFailed:
+		return ErrAuthFailed
+	case ProbeScopeDenied:
+		return ErrDenied
+	case ProbeTLSError:
+		return ErrTLSError
+	default:
+		return ErrUnavailable
+	}
+}
+
+// Execute dispatches an operation to the registered Provider using raw JSON arguments.
+func (p *Providers) Execute(ctx context.Context, def Definition, operation string, rawArgs json.RawMessage) (any, error) {
+	if p == nil || p.policy == nil {
+		return nil, ErrUnavailable
+	}
+	prov, ok := p.Registry().Get(def.Type)
+	if !ok {
+		return nil, ErrInput
+	}
+	ctx, cancel := context.WithTimeout(ctx, providerDeadline)
+	defer cancel()
+	return prov.Execute(ctx, p.policy, def, operation, rawArgs)
 }
 
 // Read returns the result type corresponding to the selected read operation.
 func (p *Providers) Read(ctx context.Context, def Definition, operation string, arguments ReadInput) (any, error) {
+	rawArgs, err := json.Marshal(arguments)
+	if err != nil {
+		return nil, ErrInput
+	}
+	return p.Execute(ctx, def, operation, rawArgs)
+}
+
+func (p *Providers) readBuiltin(ctx context.Context, def Definition, operation string, arguments ReadInput) (any, error) {
 	if p == nil || p.policy == nil {
 		return nil, ErrUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, providerDeadline)
-	defer cancel()
 	switch def.Type {
 	case PostgreSQL:
 		if operation == ListTables && arguments == (ReadInput{}) {
@@ -254,10 +341,18 @@ func (p *Providers) Read(ctx context.Context, def Definition, operation string, 
 // JenkinsForBuild gives the controlled executor access to a build-enabled
 // connector. The caller still has to authorize and approve the action.
 func (p *Providers) JenkinsForBuild(def Definition) (*jenkins.Client, error) {
-	if def.Type != Jenkins || !def.Config.AllowBuilds {
+	if p == nil || p.policy == nil {
+		return nil, ErrUnavailable
+	}
+	prov, ok := p.Registry().Get(def.Type)
+	if !ok {
 		return nil, ErrDenied
 	}
-	return p.jenkinsClient(def)
+	bp, ok := prov.(JenkinsBuildProvider)
+	if !ok {
+		return nil, ErrDenied
+	}
+	return bp.JenkinsForBuild(p.policy, def)
 }
 
 func (p *Providers) jenkinsClient(def Definition) (*jenkins.Client, error) {

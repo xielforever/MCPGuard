@@ -1,6 +1,7 @@
 package connectors
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -19,6 +20,7 @@ type CreateInput struct {
 	Name         string                `json:"name"`
 	Type         connector.Kind        `json:"type"`
 	Config       connector.Config      `json:"config"`
+	RawConfig    json.RawMessage       `json:"-"`
 	Credentials  connector.Credentials `json:"credentials"`
 	PrincipalIDs []string              `json:"principalIds"`
 }

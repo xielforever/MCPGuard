@@ -51,12 +51,12 @@ func (p *EgressPolicy) allows(address netip.Addr) bool {
 
 func (p *EgressPolicy) Resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if p == nil || p.resolver == nil || len(p.networks) == 0 {
-		return nil, ErrDenied
+		return nil, ErrEgressDenied
 	}
 	if address, err := netip.ParseAddr(host); err == nil {
 		address = address.Unmap()
 		if !p.allows(address) {
-			return nil, ErrDenied
+			return nil, ErrEgressDenied
 		}
 		return []netip.Addr{address}, nil
 	}
@@ -75,7 +75,7 @@ func (p *EgressPolicy) Resolve(ctx context.Context, host string) ([]netip.Addr, 
 		}
 	}
 	if len(allowed) == 0 {
-		return nil, ErrDenied
+		return nil, ErrEgressDenied
 	}
 	return allowed, nil
 }
