@@ -37,9 +37,10 @@ gateway:
     port: 18080
     target: 127.0.0.1:18082
 
-# 首版生产入口不启用验收用的 Jenkins 回环代理。
+# 控制台登记的 Jenkins App 通过 Pod 回环地址访问集群内 Jenkins；该代理
+# 仅监听 127.0.0.1:18083，没有 Service，不构成外部入口。
 jenkinsProxy:
-  enabled: false
+  enabled: true
 
 migration:
   mode: ""
