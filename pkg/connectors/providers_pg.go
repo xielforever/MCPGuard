@@ -12,6 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"io"
+	"time"
 )
 
 const (
@@ -19,7 +22,7 @@ const (
 	maxPGColumns  = 256
 )
 
-func (p *Providers) connectPG(ctx context.Context, def Definition) (*pgx.Conn, error) {
+func (p *Providers) buildPGPoolConfig(def Definition) (*pgxpool.Config, error) {
 	config := def.Config
 	clientTLS, err := p.tlsConfig(config.Host, config)
 	if err != nil {
@@ -32,14 +35,18 @@ func (p *Providers) connectPG(ctx context.Context, def Definition) (*pgx.Conn, e
 		Path:     "/" + config.Database,
 		RawQuery: "sslmode=disable&connect_timeout=3",
 	}
-	pgConfig, err := pgx.ParseConfig(connection.String())
+	poolCfg, err := pgxpool.ParseConfig(connection.String())
 	if err != nil {
 		return nil, ErrInput
 	}
-	pgConfig.Database = config.Database
-	pgConfig.TLSConfig = clientTLS
-	pgConfig.Fallbacks = nil
-	pgConfig.LookupFunc = func(ctx context.Context, host string) ([]string, error) {
+	poolCfg.MaxConns = 4
+	poolCfg.MinConns = 0
+	poolCfg.MaxConnIdleTime = 30 * time.Second
+	poolCfg.MaxConnLifetime = 2 * time.Minute
+	poolCfg.ConnConfig.Database = config.Database
+	poolCfg.ConnConfig.TLSConfig = clientTLS
+	poolCfg.ConnConfig.Fallbacks = nil
+	poolCfg.ConnConfig.LookupFunc = func(ctx context.Context, host string) ([]string, error) {
 		addresses, err := p.policy.Resolve(ctx, host)
 		if err != nil {
 			return nil, err
@@ -50,18 +57,47 @@ func (p *Providers) connectPG(ctx context.Context, def Definition) (*pgx.Conn, e
 		}
 		return result, nil
 	}
-	pgConfig.DialFunc = p.policy.DialContext
-	pgConfig.RuntimeParams = map[string]string{
+	poolCfg.ConnConfig.DialFunc = p.policy.DialContext
+	poolCfg.ConnConfig.RuntimeParams = map[string]string{
 		"application_name":              "mcpguard-connector",
 		"default_transaction_read_only": "on",
 		"statement_timeout":             "3000",
 		"search_path":                   "pg_catalog",
 	}
-	conn, err := pgx.ConnectConfig(ctx, pgConfig)
-	if err != nil {
-		return nil, postgresReadError(err)
+	return poolCfg, nil
+}
+
+func (p *Providers) acquirePGConn(ctx context.Context, def Definition) (*pgx.Conn, func(), error) {
+	if p.governor != nil && def.ID != "" && def.Revision > 0 {
+		res, err := p.governor.GetOrPutResource(def.ID, def.Revision, "pg-pool", func() (io.Closer, error) {
+			poolCfg, err := p.buildPGPoolConfig(def)
+			if err != nil {
+				return nil, err
+			}
+			pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
+			if err != nil {
+				return nil, postgresReadError(err)
+			}
+			return &closerPgPool{pool: pool}, nil
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		pooled, err := res.(*closerPgPool).pool.Acquire(ctx)
+		if err != nil {
+			return nil, nil, postgresReadError(err)
+		}
+		return pooled.Conn(), pooled.Release, nil
 	}
-	return conn, nil
+	poolCfg, err := p.buildPGPoolConfig(def)
+	if err != nil {
+		return nil, nil, err
+	}
+	conn, err := pgx.ConnectConfig(ctx, poolCfg.ConnConfig)
+	if err != nil {
+		return nil, nil, postgresReadError(err)
+	}
+	return conn, func() { _ = conn.Close(context.Background()) }, nil
 }
 
 func verifyPGSchemaAccess(ctx context.Context, conn *pgx.Conn, schema string) error {
@@ -80,11 +116,11 @@ func verifyPGSchemaAccess(ctx context.Context, conn *pgx.Conn, schema string) er
 }
 
 func (p *Providers) listTables(ctx context.Context, def Definition) (any, error) {
-	conn, err := p.connectPG(ctx, def)
+	conn, release, err := p.acquirePGConn(ctx, def)
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close(ctx)
+	defer release()
 	if err := verifyPGSchemaAccess(ctx, conn, def.Config.Schema); err != nil {
 		return nil, err
 	}
@@ -120,11 +156,11 @@ func (p *Providers) listPGColumns(ctx context.Context, def Definition, table str
 	if !validText(table, 63) || strings.ContainsAny(table, "./\\") {
 		return nil, ErrInput
 	}
-	conn, err := p.connectPG(ctx, def)
+	conn, release, err := p.acquirePGConn(ctx, def)
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close(ctx)
+	defer release()
 	if err := verifyPGSchemaAccess(ctx, conn, def.Config.Schema); err != nil {
 		return nil, err
 	}
@@ -173,11 +209,11 @@ func (p *Providers) queryPG(ctx context.Context, def Definition, query string, l
 	if limit > MaxReadOnlyQueryRows {
 		return nil, ErrInput
 	}
-	conn, err := p.connectPG(ctx, def)
+	conn, release, err := p.acquirePGConn(ctx, def)
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close(ctx)
+	defer release()
 	if err := verifyPGSchemaAccess(ctx, conn, def.Config.Schema); err != nil {
 		return nil, err
 	}

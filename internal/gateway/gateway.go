@@ -51,6 +51,7 @@ type Gateway struct {
 	Writes                 *resources.WriteService
 	actionResumeRegistered bool
 	jenkinsRegistered      bool
+	k8sRolloutRegistered   bool
 }
 
 func New(root context.Context, s *metadata.Store, r *nativepg.Reader) *Gateway {
@@ -123,7 +124,7 @@ func New(root context.Context, s *metadata.Store, r *nativepg.Reader) *Gateway {
 						return nil, safeProtocolError("Tool authorization is unavailable")
 					}
 					for _, name := range visible {
-						if name != controlled.JenkinsSubmitTool {
+						if name != controlled.JenkinsSubmitTool && name != controlled.K8sRolloutRestartTool {
 							allowed[name] = true
 						}
 					}
@@ -144,6 +145,15 @@ func New(root context.Context, s *metadata.Store, r *nativepg.Reader) *Gateway {
 					if legacy {
 						allowed[jenkinsListTool] = true
 						allowed[jenkinsDescribeTool] = true
+					}
+				}
+				if g.Controlled.KubernetesRolloutEnabled() {
+					visible, err := g.Controlled.KubernetesRolloutVisible(c, cur)
+					if err != nil {
+						return nil, safeProtocolError("Kubernetes rollout tool authorization is unavailable")
+					}
+					if visible {
+						allowed[controlled.K8sRolloutRestartTool] = true
 					}
 				}
 				tools := []*mcp.Tool{}

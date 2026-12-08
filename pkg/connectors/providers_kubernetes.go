@@ -1,13 +1,16 @@
 package connectors
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 )
 
 const (
@@ -40,17 +43,16 @@ func (p *Providers) k8sHTTPGet(ctx context.Context, def Definition, pathSuffix, 
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Authorization", "Bearer "+def.Credentials.Secret)
+	tr, err := p.acquireK8sTransport(def, clientTLS)
+	if err != nil {
+		return nil, err
+	}
 	client := &http.Client{
 		Timeout: providerDeadline,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-		Transport: &http.Transport{
-			DialContext:            p.policy.DialContext,
-			TLSClientConfig:        clientTLS,
-			DisableKeepAlives:      true,
-			MaxResponseHeaderBytes: 16 << 10,
-		},
+		Transport: tr,
 	}
 	response, err := client.Do(request)
 	if err != nil {
@@ -282,4 +284,100 @@ func (p *Providers) getPodLogs(ctx context.Context, def Definition, pod, contain
 		Logs:      string(raw),
 		Truncated: len(raw) >= maxPodLogBytes,
 	}, nil
+}
+
+func (p *Providers) acquireK8sTransport(def Definition, clientTLS *tls.Config) (*http.Transport, error) {
+	if p.governor != nil && def.ID != "" && def.Revision > 0 {
+		res, err := p.governor.GetOrPutResource(def.ID, def.Revision, "k8s-http", func() (io.Closer, error) {
+			return &closerHTTPTransport{transport: &http.Transport{
+				DialContext:            p.policy.DialContext,
+				TLSClientConfig:        clientTLS,
+				MaxIdleConns:           4,
+				MaxIdleConnsPerHost:    4,
+				IdleConnTimeout:        30 * time.Second,
+				MaxResponseHeaderBytes: 16 << 10,
+			}}, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return res.(*closerHTTPTransport).transport, nil
+	}
+	return &http.Transport{
+		DialContext:            p.policy.DialContext,
+		TLSClientConfig:        clientTLS,
+		DisableKeepAlives:      true,
+		MaxResponseHeaderBytes: 16 << 10,
+	}, nil
+}
+
+func (p *Providers) restartDeployment(ctx context.Context, def Definition, deployment string) (RolloutRestartResult, error) {
+	if !dnsName(deployment) {
+		return RolloutRestartResult{}, ErrInput
+	}
+	config := def.Config
+	base, host, err := httpEndpoint(config.BaseURL)
+	if err != nil {
+		return RolloutRestartResult{}, err
+	}
+	if !dnsLabel.MatchString(config.Namespace) {
+		return RolloutRestartResult{}, ErrInput
+	}
+	clientTLS, err := p.tlsConfig(host, config)
+	if err != nil {
+		return RolloutRestartResult{}, err
+	}
+	restartedAt := time.Now().UTC().Format(time.RFC3339)
+	patchBody, _ := json.Marshal(map[string]any{
+		"spec": map[string]any{
+			"template": map[string]any{
+				"metadata": map[string]any{
+					"annotations": map[string]string{
+						"kubectl.kubernetes.io/restartedAt": restartedAt,
+					},
+				},
+			},
+		},
+	})
+	base.Path += "/apis/apps/v1/namespaces/" + config.Namespace + "/deployments/" + deployment
+	request, err := http.NewRequestWithContext(ctx, http.MethodPatch, base.String(), bytes.NewReader(patchBody))
+	if err != nil {
+		return RolloutRestartResult{}, ErrInput
+	}
+	request.Header.Set("Content-Type", "application/strategic-merge-patch+json")
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Authorization", "Bearer "+def.Credentials.Secret)
+	tr, err := p.acquireK8sTransport(def, clientTLS)
+	if err != nil {
+		return RolloutRestartResult{}, err
+	}
+	client := &http.Client{
+		Timeout: providerDeadline,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+		Transport: tr,
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		if isEgressErr(err) {
+			return RolloutRestartResult{}, ErrEgressDenied
+		}
+		return RolloutRestartResult{}, ErrUnavailable
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusUnauthorized:
+		return RolloutRestartResult{}, ErrAuthFailed
+	case http.StatusForbidden, http.StatusNotFound:
+		return RolloutRestartResult{}, ErrDenied
+	case http.StatusOK:
+		return RolloutRestartResult{
+			Namespace:   config.Namespace,
+			Deployment:  deployment,
+			RestartedAt: restartedAt,
+		}, nil
+	default:
+		return RolloutRestartResult{}, ErrUnavailable
+	}
 }

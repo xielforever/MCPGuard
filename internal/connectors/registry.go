@@ -16,16 +16,18 @@ import (
 )
 
 const (
-	maxConnectors = 128
-	maxGrantees   = 64
-	maxConfigSize = 65536
-	summaryFields = "c.id::text,c.name,c.kind,c.revision,c.enabled,c.test_status,c.tested_at"
+	maxConnectors   = 128
+	maxGrantees     = 64
+	maxConfigSize   = 65536
+	summaryFields   = "c.id::text,c.name,c.kind,c.revision,c.enabled,c.test_status,c.tested_at"
+	summaryFieldsV9 = "c.id::text,c.name,c.kind,c.revision,c.enabled,c.test_status,c.tested_at,coalesce(c.probe_code,''),c.archived_at"
 )
 
 type Registry struct {
-	store          *metadata.Store
-	schemaVersion  int
-	mysqlAvailable bool
+	store              *metadata.Store
+	schemaVersion      int
+	mysqlAvailable     bool
+	lifecycleAvailable bool
 }
 
 func NewRegistry(s *metadata.Store) *Registry { return &Registry{store: s} }
@@ -35,6 +37,10 @@ func (r *Registry) MySQLAvailable() bool { return r.mysqlAvailable }
 
 // PluggableProvidersAvailable reports whether schema migration 008+ is applied.
 func (r *Registry) PluggableProvidersAvailable() bool { return r.schemaVersion >= 8 }
+
+// LifecycleAvailable reports whether schema migration 009+ (edit/rotate, group
+// grants, soft-delete archive, and probe diagnostic codes) is applied.
+func (r *Registry) LifecycleAvailable() bool { return r.lifecycleAvailable }
 
 // KindAllowed reports whether kind is permitted by the active metadata schema.
 func (r *Registry) KindAllowed(kind connector.Kind) bool {
@@ -51,37 +57,70 @@ func (r *Registry) KindAllowed(kind connector.Kind) bool {
 	}
 }
 
+func (r *Registry) summarySelect() string {
+	if r.lifecycleAvailable {
+		return summaryFieldsV9
+	}
+	return summaryFields
+}
+
 func (r *Registry) Check(ctx context.Context) error {
 	if r == nil || r.store == nil || r.store.Pool == nil || r.store.Vault == nil {
 		return ErrUnavailable
 	}
 	var version int
 	err := r.store.Pool.QueryRow(ctx, `SELECT coalesce(max(version),0) FROM mcpguard.schema_versions`).Scan(&version)
-	if err != nil || version < 6 || version > 8 {
+	if err != nil || version < 6 || version > 9 {
 		return ErrUnavailable
 	}
 	var ready bool
-	err = r.store.Pool.QueryRow(ctx, `SELECT
-		current_setting('transaction_read_only')='off'
-		AND has_table_privilege('mcpguard.connectors','SELECT')
-		AND has_table_privilege('mcpguard.connectors','INSERT')
-		AND has_column_privilege('mcpguard.connectors','revision','UPDATE')
-		AND has_column_privilege('mcpguard.connectors','enabled','UPDATE')
-		AND has_column_privilege('mcpguard.connectors','test_status','UPDATE')
-		AND has_column_privilege('mcpguard.connectors','tested_at','UPDATE')
-		AND NOT has_column_privilege('mcpguard.connectors','config_ciphertext','UPDATE')
-		AND NOT has_table_privilege('mcpguard.connectors','DELETE,TRUNCATE')
-		AND has_table_privilege('mcpguard.connector_grants','SELECT')
-		AND has_table_privilege('mcpguard.connector_grants','INSERT')
-		AND has_table_privilege('mcpguard.connector_audit','SELECT')
-		AND has_table_privilege('mcpguard.connector_audit','INSERT')
-		AND NOT has_table_privilege('mcpguard.connector_audit','UPDATE,DELETE,TRUNCATE')
-		AND has_sequence_privilege(pg_get_serial_sequence('mcpguard.audit_events','seq'),'USAGE')`).Scan(&ready)
+	if version >= 9 {
+		err = r.store.Pool.QueryRow(ctx, `SELECT
+			current_setting('transaction_read_only')='off'
+			AND has_table_privilege('mcpguard.connectors','SELECT')
+			AND has_table_privilege('mcpguard.connectors','INSERT')
+			AND has_column_privilege('mcpguard.connectors','revision','UPDATE')
+			AND has_column_privilege('mcpguard.connectors','enabled','UPDATE')
+			AND has_column_privilege('mcpguard.connectors','test_status','UPDATE')
+			AND has_column_privilege('mcpguard.connectors','tested_at','UPDATE')
+			AND has_column_privilege('mcpguard.connectors','config_ciphertext','UPDATE')
+			AND has_column_privilege('mcpguard.connectors','probe_code','UPDATE')
+			AND has_column_privilege('mcpguard.connectors','archived_at','UPDATE')
+			AND NOT has_table_privilege('mcpguard.connectors','DELETE,TRUNCATE')
+			AND has_table_privilege('mcpguard.connector_grants','SELECT')
+			AND has_table_privilege('mcpguard.connector_grants','INSERT')
+			AND has_table_privilege('mcpguard.connector_grants','DELETE')
+			AND has_table_privilege('mcpguard.connector_group_grants','SELECT')
+			AND has_table_privilege('mcpguard.connector_group_grants','INSERT')
+			AND has_table_privilege('mcpguard.connector_group_grants','DELETE')
+			AND has_table_privilege('mcpguard.connector_audit','SELECT')
+			AND has_table_privilege('mcpguard.connector_audit','INSERT')
+			AND NOT has_table_privilege('mcpguard.connector_audit','UPDATE,DELETE,TRUNCATE')
+			AND has_sequence_privilege(pg_get_serial_sequence('mcpguard.audit_events','seq'),'USAGE')`).Scan(&ready)
+	} else {
+		err = r.store.Pool.QueryRow(ctx, `SELECT
+			current_setting('transaction_read_only')='off'
+			AND has_table_privilege('mcpguard.connectors','SELECT')
+			AND has_table_privilege('mcpguard.connectors','INSERT')
+			AND has_column_privilege('mcpguard.connectors','revision','UPDATE')
+			AND has_column_privilege('mcpguard.connectors','enabled','UPDATE')
+			AND has_column_privilege('mcpguard.connectors','test_status','UPDATE')
+			AND has_column_privilege('mcpguard.connectors','tested_at','UPDATE')
+			AND NOT has_column_privilege('mcpguard.connectors','config_ciphertext','UPDATE')
+			AND NOT has_table_privilege('mcpguard.connectors','DELETE,TRUNCATE')
+			AND has_table_privilege('mcpguard.connector_grants','SELECT')
+			AND has_table_privilege('mcpguard.connector_grants','INSERT')
+			AND has_table_privilege('mcpguard.connector_audit','SELECT')
+			AND has_table_privilege('mcpguard.connector_audit','INSERT')
+			AND NOT has_table_privilege('mcpguard.connector_audit','UPDATE,DELETE,TRUNCATE')
+			AND has_sequence_privilege(pg_get_serial_sequence('mcpguard.audit_events','seq'),'USAGE')`).Scan(&ready)
+	}
 	if err != nil || !ready {
 		return ErrUnavailable
 	}
 	r.schemaVersion = version
 	r.mysqlAvailable = version >= 7
+	r.lifecycleAvailable = version >= 9
 	return nil
 }
 
@@ -145,10 +184,13 @@ func (r *Registry) begin(ctx context.Context, p metadata.Principal, admin, write
 	return tx, canRead, nil
 }
 
-func scanSummary(row pgx.Row, ciphertext *[]byte) (Summary, error) {
+func (r *Registry) scanSummary(row pgx.Row, ciphertext *[]byte) (Summary, error) {
 	var s Summary
 	var kind string
 	dest := []any{&s.ID, &s.Name, &kind, &s.Revision, &s.Enabled, &s.TestStatus, &s.TestedAt}
+	if r.lifecycleAvailable {
+		dest = append(dest, &s.ProbeCode, &s.ArchivedAt)
+	}
 	if ciphertext != nil {
 		dest = append(dest, ciphertext)
 	}
@@ -187,11 +229,23 @@ func (r *Registry) list(ctx context.Context, p metadata.Principal, admin bool) (
 	if !admin && !canRead {
 		return out, nil
 	}
-	query := "SELECT " + summaryFields + " FROM mcpguard.connectors c WHERE c.org_id=$1"
+	query := "SELECT " + r.summarySelect() + " FROM mcpguard.connectors c WHERE c.org_id=$1"
+	if r.lifecycleAvailable {
+		query += " AND c.archived_at IS NULL"
+	}
 	args := []any{p.OrgID}
 	if !admin {
-		query += ` AND c.enabled AND EXISTS (
-			SELECT 1 FROM mcpguard.connector_grants g WHERE g.org_id=c.org_id AND g.connector_id=c.id AND g.principal_id=$2)`
+		if r.lifecycleAvailable {
+			query += ` AND c.enabled AND (
+				EXISTS (SELECT 1 FROM mcpguard.connector_grants g WHERE g.org_id=c.org_id AND g.connector_id=c.id AND g.principal_id=$2)
+				OR EXISTS (SELECT 1 FROM mcpguard.connector_group_grants gg
+					JOIN mcpguard.group_members gm ON gm.org_id=gg.org_id AND gm.group_id=gg.group_id
+					WHERE gg.org_id=c.org_id AND gg.connector_id=c.id AND gm.principal_id=$2)
+			)`
+		} else {
+			query += ` AND c.enabled AND EXISTS (
+				SELECT 1 FROM mcpguard.connector_grants g WHERE g.org_id=c.org_id AND g.connector_id=c.id AND g.principal_id=$2)`
+		}
 		args = append(args, p.ID)
 	}
 	rows, err := tx.Query(ctx, query+" ORDER BY c.name,c.id", args...)
@@ -200,7 +254,7 @@ func (r *Registry) list(ctx context.Context, p metadata.Principal, admin bool) (
 	}
 	defer rows.Close()
 	for rows.Next() {
-		summary, err := scanSummary(rows, nil)
+		summary, err := r.scanSummary(rows, nil)
 		if err != nil {
 			return nil, ErrUnavailable
 		}
@@ -218,8 +272,6 @@ type protectedConfig struct {
 }
 
 func binding(orgID, id string, kind connector.Kind) string {
-	// The protected definition has no edit path. The operational revision
-	// changes when the immutable definition is tested or enabled.
 	return orgID + "/" + id + "/" + string(kind) + "/connector-config-v1"
 }
 
@@ -265,17 +317,35 @@ func (r *Registry) GetUsableInTx(ctx context.Context, tx pgx.Tx, p metadata.Prin
 		return connector.Definition{}, ErrNotFound
 	}
 	var ciphertext []byte
-	summary, err := scanSummary(tx.QueryRow(ctx, "SELECT "+summaryFields+`,c.config_ciphertext FROM mcpguard.connectors c
+	var q string
+	if r.lifecycleAvailable {
+		q = "SELECT " + r.summarySelect() + `,c.config_ciphertext FROM mcpguard.connectors c
+		WHERE c.org_id=$1 AND c.id=$2 AND c.enabled AND c.archived_at IS NULL AND (
+			EXISTS (SELECT 1 FROM mcpguard.connector_grants g WHERE g.org_id=c.org_id AND g.connector_id=c.id AND g.principal_id=$3)
+			OR EXISTS (SELECT 1 FROM mcpguard.connector_group_grants gg
+				JOIN mcpguard.group_members gm ON gm.org_id=gg.org_id AND gm.group_id=gg.group_id
+				WHERE gg.org_id=c.org_id AND gg.connector_id=c.id AND gm.principal_id=$3)
+		)`
+	} else {
+		q = "SELECT " + r.summarySelect() + `,c.config_ciphertext FROM mcpguard.connectors c
 		JOIN mcpguard.connector_grants g ON (g.org_id,g.connector_id)=(c.org_id,c.id)
-		WHERE c.org_id=$1 AND c.id=$2 AND g.principal_id=$3 AND c.enabled`, p.OrgID, id, p.ID), &ciphertext)
+		WHERE c.org_id=$1 AND c.id=$2 AND g.principal_id=$3 AND c.enabled`
+	}
+	summary, err := r.scanSummary(tx.QueryRow(ctx, q, p.OrgID, id, p.ID), &ciphertext)
 	if err != nil {
 		return connector.Definition{}, registryError(err)
 	}
 	return r.definition(p.OrgID, summary, ciphertext)
 }
 
-func normalizeGrantees(ids []string) ([]string, error) {
-	if len(ids) == 0 || len(ids) > maxGrantees {
+func normalizeUUIDList(ids []string, allowEmpty bool) ([]string, error) {
+	if len(ids) == 0 {
+		if allowEmpty {
+			return nil, nil
+		}
+		return nil, ErrInput
+	}
+	if len(ids) > maxGrantees {
 		return nil, ErrInput
 	}
 	out := make([]string, len(ids))
@@ -331,9 +401,19 @@ func save(ctx context.Context, tx pgx.Tx, p metadata.Principal, route, key, hash
 	return nil
 }
 
-func audit(ctx context.Context, tx pgx.Tx, p metadata.Principal, summary Summary, event string) error {
-	_, err := tx.Exec(ctx, `INSERT INTO mcpguard.connector_audit(org_id,connector_id,principal_id,revision,event_type)
-		VALUES($1,$2,$3,$4,$5)`, p.OrgID, summary.ID, p.ID, summary.Revision, event)
+func (r *Registry) audit(ctx context.Context, tx pgx.Tx, p metadata.Principal, summary Summary, event, detailCode string) error {
+	var err error
+	if r.lifecycleAvailable {
+		var code *string
+		if detailCode != "" {
+			code = &detailCode
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO mcpguard.connector_audit(org_id,connector_id,principal_id,revision,event_type,detail_code)
+			VALUES($1,$2,$3,$4,$5,$6)`, p.OrgID, summary.ID, p.ID, summary.Revision, event, code)
+	} else {
+		_, err = tx.Exec(ctx, `INSERT INTO mcpguard.connector_audit(org_id,connector_id,principal_id,revision,event_type)
+			VALUES($1,$2,$3,$4,$5)`, p.OrgID, summary.ID, p.ID, summary.Revision, event)
+	}
 	if err != nil {
 		return ErrUnavailable
 	}
@@ -348,11 +428,22 @@ func (r *Registry) Create(ctx context.Context, p metadata.Principal, input Creat
 	if !connector.ValidKind(input.Type) || (r.schemaVersion > 0 && !r.KindAllowed(input.Type)) {
 		return Summary{}, ErrInput
 	}
-	grantees, err := normalizeGrantees(input.PrincipalIDs)
+	if len(input.GroupIDs) > 0 && !r.lifecycleAvailable {
+		return Summary{}, ErrUnavailable
+	}
+	grantees, err := normalizeUUIDList(input.PrincipalIDs, r.lifecycleAvailable && len(input.GroupIDs) > 0)
 	if err != nil {
 		return Summary{}, err
 	}
+	groups, err := normalizeUUIDList(input.GroupIDs, true)
+	if err != nil {
+		return Summary{}, err
+	}
+	if len(grantees) == 0 && len(groups) == 0 {
+		return Summary{}, ErrInput
+	}
 	input.PrincipalIDs = grantees
+	input.GroupIDs = groups
 	payload, err := json.Marshal(input)
 	if err != nil || len(payload) > maxConfigSize {
 		return Summary{}, ErrInput
@@ -368,17 +459,21 @@ func (r *Registry) Create(ctx context.Context, p metadata.Principal, input Creat
 	if result, found, err := r.replay(ctx, tx, p, route, key, hash); err != nil || found {
 		return result, err
 	}
-	var count, granteeCount int
-	if err = tx.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM mcpguard.connectors WHERE org_id=$1),
-		(SELECT count(*) FROM mcpguard.principals WHERE org_id=$1 AND id::text=ANY($2::text[]))`,
-		p.OrgID, grantees).Scan(&count, &granteeCount); err != nil {
+	var count, granteeCount, groupCount int
+	countClause := "(SELECT count(*) FROM mcpguard.connectors WHERE org_id=$1)"
+	if r.lifecycleAvailable {
+		countClause = "(SELECT count(*) FROM mcpguard.connectors WHERE org_id=$1 AND archived_at IS NULL)"
+	}
+	if err = tx.QueryRow(ctx, `SELECT `+countClause+`,
+		(SELECT count(*) FROM mcpguard.principals WHERE org_id=$1 AND id::text=ANY($2::text[])),
+		(SELECT count(*) FROM mcpguard.control_groups WHERE org_id=$1 AND id::text=ANY($3::text[]))`,
+		p.OrgID, grantees, groups).Scan(&count, &granteeCount, &groupCount); err != nil {
 		return Summary{}, ErrUnavailable
 	}
 	if count >= maxConnectors {
 		return Summary{}, ErrConflict
 	}
-	if granteeCount != len(grantees) {
+	if granteeCount != len(grantees) || groupCount != len(groups) {
 		return Summary{}, ErrInput
 	}
 	rawCfg := input.RawConfig
@@ -395,23 +490,236 @@ func (r *Registry) Create(ctx context.Context, p metadata.Principal, input Creat
 	id := uuid.NewString()
 	ciphertext := r.store.Vault.Seal(plain, binding(p.OrgID, id, input.Type))
 	clear(plain)
-	summary, err := scanSummary(tx.QueryRow(ctx, `INSERT INTO mcpguard.connectors AS c(org_id,id,name,kind,config_ciphertext)
-		VALUES($1,$2,$3,$4,$5) RETURNING `+summaryFields, p.OrgID, id, input.Name, input.Type, ciphertext), nil)
+	summary, err := r.scanSummary(tx.QueryRow(ctx, `INSERT INTO mcpguard.connectors AS c(org_id,id,name,kind,config_ciphertext)
+		VALUES($1,$2,$3,$4,$5) RETURNING `+r.summarySelect(), p.OrgID, id, input.Name, input.Type, ciphertext), nil)
 	if err != nil {
 		return Summary{}, registryError(err)
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO mcpguard.connector_grants(org_id,connector_id,principal_id)
-		SELECT org_id,$2,id FROM mcpguard.principals WHERE org_id=$1 AND id::text=ANY($3::text[])`,
-		p.OrgID, id, grantees); err != nil {
+	if len(grantees) > 0 {
+		if _, err = tx.Exec(ctx, `INSERT INTO mcpguard.connector_grants(org_id,connector_id,principal_id)
+			SELECT org_id,$2,id FROM mcpguard.principals WHERE org_id=$1 AND id::text=ANY($3::text[])`,
+			p.OrgID, id, grantees); err != nil {
+			return Summary{}, registryError(err)
+		}
+	}
+	if len(groups) > 0 {
+		if _, err = tx.Exec(ctx, `INSERT INTO mcpguard.connector_group_grants(org_id,connector_id,group_id)
+			SELECT org_id,$2,id FROM mcpguard.control_groups WHERE org_id=$1 AND id::text=ANY($3::text[])`,
+			p.OrgID, id, groups); err != nil {
+			return Summary{}, registryError(err)
+		}
+	}
+	if err = r.audit(ctx, tx, p, summary, "CREATED", ""); err != nil {
+		return Summary{}, err
+	}
+	return summary, save(ctx, tx, p, route, key, hash, summary)
+}
+
+// UpdateConfig edits a disabled connector's configuration and/or rotates its
+// credentials, resetting test_status to NOT_TESTED and bumping revision.
+func (r *Registry) UpdateConfig(ctx context.Context, p metadata.Principal, id string, revision int64, input UpdateInput, key string, validate func(context.Context, connector.Kind, json.RawMessage, connector.Credentials) (json.RawMessage, error)) (Summary, error) {
+	if !r.lifecycleAvailable {
+		return Summary{}, ErrUnavailable
+	}
+	if uuid.Validate(id) != nil || revision < 1 || !validKey(key) || validate == nil {
+		return Summary{}, ErrInput
+	}
+	const route = "connectors/update"
+	payload, err := json.Marshal(struct {
+		ID          string
+		Revision    int64
+		RawConfig   json.RawMessage
+		Config      connector.Config
+		Credentials *connector.Credentials
+	}{id, revision, input.RawConfig, input.Config, input.Credentials})
+	if err != nil || len(payload) > maxConfigSize {
+		return Summary{}, ErrInput
+	}
+	hash := r.store.Vault.Hash(payload)
+	clear(payload)
+
+	// Read current connector and credentials without holding a write lock during validation.
+	summary, def, err := r.testInput(ctx, p, id, revision, route, key, hash)
+	if err != nil || def.ID == "" {
+		return summary, err
+	}
+	creds := def.Credentials
+	if input.Credentials != nil {
+		creds = *input.Credentials
+	}
+	rawCfg := input.RawConfig
+	if len(rawCfg) == 0 {
+		rawCfg, err = json.Marshal(input.Config)
+		if err != nil {
+			return Summary{}, ErrInput
+		}
+	}
+	normalized, err := validate(ctx, def.Type, rawCfg, creds)
+	if err != nil {
+		return Summary{}, err
+	}
+
+	tx, _, err := r.begin(ctx, p, true, true)
+	if err != nil {
+		return Summary{}, err
+	}
+	defer rollback(tx)
+	if result, found, err := r.replay(ctx, tx, p, route, key, hash); err != nil || found {
+		return result, err
+	}
+	plain, err := json.Marshal(protectedConfig{Config: normalized, Credentials: creds})
+	if err != nil {
+		return Summary{}, ErrInput
+	}
+	ciphertext := r.store.Vault.Seal(plain, binding(p.OrgID, id, def.Type))
+	clear(plain)
+
+	summary, err = r.scanSummary(tx.QueryRow(ctx, `UPDATE mcpguard.connectors AS c
+		SET config_ciphertext=$4,test_status='NOT_TESTED',tested_at=NULL,probe_code=NULL,revision=c.revision+1
+		WHERE c.org_id=$1 AND c.id=$2 AND c.revision=$3 AND NOT c.enabled AND c.archived_at IS NULL
+		RETURNING `+r.summarySelect(), p.OrgID, id, revision, ciphertext), nil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Summary{}, ErrConflict
+	}
+	if err != nil {
 		return Summary{}, registryError(err)
 	}
-	if err = audit(ctx, tx, p, summary, "CREATED"); err != nil {
+	if err = r.audit(ctx, tx, p, summary, "UPDATED", ""); err != nil {
+		return Summary{}, err
+	}
+	return summary, save(ctx, tx, p, route, key, hash, summary)
+}
+
+// SetGrants replaces the direct principal grants and group grants of a connector.
+func (r *Registry) SetGrants(ctx context.Context, p metadata.Principal, id string, revision int64, input GrantsInput, key string) (Summary, error) {
+	if !r.lifecycleAvailable {
+		return Summary{}, ErrUnavailable
+	}
+	if uuid.Validate(id) != nil || revision < 1 || !validKey(key) {
+		return Summary{}, ErrInput
+	}
+	grantees, err := normalizeUUIDList(input.PrincipalIDs, true)
+	if err != nil {
+		return Summary{}, err
+	}
+	groups, err := normalizeUUIDList(input.GroupIDs, true)
+	if err != nil {
+		return Summary{}, err
+	}
+	if len(grantees) == 0 && len(groups) == 0 {
+		return Summary{}, ErrInput
+	}
+	const route = "connectors/grants"
+	payload, _ := json.Marshal(struct {
+		ID       string
+		Revision int64
+		Users    []string
+		Groups   []string
+	}{id, revision, grantees, groups})
+	hash := r.store.Vault.Hash(payload)
+
+	tx, _, err := r.begin(ctx, p, true, true)
+	if err != nil {
+		return Summary{}, err
+	}
+	defer rollback(tx)
+	if result, found, err := r.replay(ctx, tx, p, route, key, hash); err != nil || found {
+		return result, err
+	}
+	var granteeCount, groupCount int
+	if err = tx.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM mcpguard.principals WHERE org_id=$1 AND id::text=ANY($2::text[])),
+		(SELECT count(*) FROM mcpguard.control_groups WHERE org_id=$1 AND id::text=ANY($3::text[]))`,
+		p.OrgID, grantees, groups).Scan(&granteeCount, &groupCount); err != nil {
+		return Summary{}, ErrUnavailable
+	}
+	if granteeCount != len(grantees) || groupCount != len(groups) {
+		return Summary{}, ErrInput
+	}
+	summary, err := r.scanSummary(tx.QueryRow(ctx, `UPDATE mcpguard.connectors AS c
+		SET revision=c.revision+1
+		WHERE c.org_id=$1 AND c.id=$2 AND c.revision=$3 AND c.archived_at IS NULL
+		RETURNING `+r.summarySelect(), p.OrgID, id, revision), nil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Summary{}, ErrConflict
+	}
+	if err != nil {
+		return Summary{}, registryError(err)
+	}
+	if _, err = tx.Exec(ctx, `DELETE FROM mcpguard.connector_grants WHERE org_id=$1 AND connector_id=$2`, p.OrgID, id); err != nil {
+		return Summary{}, registryError(err)
+	}
+	if _, err = tx.Exec(ctx, `DELETE FROM mcpguard.connector_group_grants WHERE org_id=$1 AND connector_id=$2`, p.OrgID, id); err != nil {
+		return Summary{}, registryError(err)
+	}
+	if len(grantees) > 0 {
+		if _, err = tx.Exec(ctx, `INSERT INTO mcpguard.connector_grants(org_id,connector_id,principal_id)
+			SELECT org_id,$2,id FROM mcpguard.principals WHERE org_id=$1 AND id::text=ANY($3::text[])`,
+			p.OrgID, id, grantees); err != nil {
+			return Summary{}, registryError(err)
+		}
+	}
+	if len(groups) > 0 {
+		if _, err = tx.Exec(ctx, `INSERT INTO mcpguard.connector_group_grants(org_id,connector_id,group_id)
+			SELECT org_id,$2,id FROM mcpguard.control_groups WHERE org_id=$1 AND id::text=ANY($3::text[])`,
+			p.OrgID, id, groups); err != nil {
+			return Summary{}, registryError(err)
+		}
+	}
+	if err = r.audit(ctx, tx, p, summary, "GRANTS_UPDATED", ""); err != nil {
+		return Summary{}, err
+	}
+	return summary, save(ctx, tx, p, route, key, hash, summary)
+}
+
+// Archive soft-deletes a disabled connector, freeing its name and quota while
+// preserving its immutable audit history.
+func (r *Registry) Archive(ctx context.Context, p metadata.Principal, id string, revision int64, key string) (Summary, error) {
+	if !r.lifecycleAvailable {
+		return Summary{}, ErrUnavailable
+	}
+	if uuid.Validate(id) != nil || revision < 1 || !validKey(key) {
+		return Summary{}, ErrInput
+	}
+	const route = "connectors/archive"
+	hash := r.operationHash(id, revision, false)
+	tx, _, err := r.begin(ctx, p, true, true)
+	if err != nil {
+		return Summary{}, err
+	}
+	defer rollback(tx)
+	if result, found, err := r.replay(ctx, tx, p, route, key, hash); err != nil || found {
+		return result, err
+	}
+	summary, err := r.scanSummary(tx.QueryRow(ctx, `UPDATE mcpguard.connectors AS c
+		SET archived_at=clock_timestamp(),revision=c.revision+1
+		WHERE c.org_id=$1 AND c.id=$2 AND c.revision=$3 AND NOT c.enabled AND c.archived_at IS NULL
+		RETURNING `+r.summarySelect(), p.OrgID, id, revision), nil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Summary{}, ErrConflict
+	}
+	if err != nil {
+		return Summary{}, registryError(err)
+	}
+	if err = r.audit(ctx, tx, p, summary, "ARCHIVED", ""); err != nil {
 		return Summary{}, err
 	}
 	return summary, save(ctx, tx, p, route, key, hash, summary)
 }
 
 func (r *Registry) Test(ctx context.Context, p metadata.Principal, id string, revision int64, key string, probe func(context.Context, connector.Definition) error) (Summary, error) {
+	if probe == nil {
+		return Summary{}, ErrInput
+	}
+	return r.TestDetail(ctx, p, id, revision, key, func(c context.Context, def connector.Definition) connector.ProbeResult {
+		if err := probe(c, def); err != nil {
+			return connector.ProbeResult{OK: false, Code: connector.ProbeUnavailable}
+		}
+		return connector.ProbeResult{OK: true, Code: connector.ProbeOK}
+	})
+}
+
+func (r *Registry) TestDetail(ctx context.Context, p metadata.Principal, id string, revision int64, key string, probe func(context.Context, connector.Definition) connector.ProbeResult) (Summary, error) {
 	if uuid.Validate(id) != nil || revision < 1 || !validKey(key) || probe == nil {
 		return Summary{}, ErrInput
 	}
@@ -424,13 +732,15 @@ func (r *Registry) Test(ctx context.Context, p metadata.Principal, id string, re
 
 	// Provider I/O does not hold a database transaction or lock. A stale
 	// probe cannot mark a connector enabled or overwrite a newer status.
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	outcome := probe(probeCtx, def)
+	cancel()
+
 	status := "PASSED"
 	event := "TEST_PASSED"
-	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	if probe(probeCtx, def) != nil {
+	if !outcome.OK {
 		status, event = "FAILED", "TEST_FAILED"
 	}
-	cancel()
 
 	tx, _, err := r.begin(ctx, p, true, true)
 	if err != nil {
@@ -440,17 +750,24 @@ func (r *Registry) Test(ctx context.Context, p metadata.Principal, id string, re
 	if result, found, err := r.replay(ctx, tx, p, route, key, hash); err != nil || found {
 		return result, err
 	}
-	summary, err = scanSummary(tx.QueryRow(ctx, `UPDATE mcpguard.connectors AS c
-		SET test_status=$4,tested_at=clock_timestamp(),revision=c.revision+1
-		WHERE c.org_id=$1 AND c.id=$2 AND c.revision=$3 AND NOT c.enabled RETURNING `+summaryFields,
-		p.OrgID, id, revision, status), nil)
+	if r.lifecycleAvailable {
+		summary, err = r.scanSummary(tx.QueryRow(ctx, `UPDATE mcpguard.connectors AS c
+			SET test_status=$4,probe_code=$5,tested_at=clock_timestamp(),revision=c.revision+1
+			WHERE c.org_id=$1 AND c.id=$2 AND c.revision=$3 AND NOT c.enabled AND c.archived_at IS NULL RETURNING `+r.summarySelect(),
+			p.OrgID, id, revision, status, string(outcome.Code)), nil)
+	} else {
+		summary, err = r.scanSummary(tx.QueryRow(ctx, `UPDATE mcpguard.connectors AS c
+			SET test_status=$4,tested_at=clock_timestamp(),revision=c.revision+1
+			WHERE c.org_id=$1 AND c.id=$2 AND c.revision=$3 AND NOT c.enabled RETURNING `+r.summarySelect(),
+			p.OrgID, id, revision, status), nil)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Summary{}, ErrConflict
 	}
 	if err != nil {
 		return Summary{}, registryError(err)
 	}
-	if err = audit(ctx, tx, p, summary, event); err != nil {
+	if err = r.audit(ctx, tx, p, summary, event, string(outcome.Code)); err != nil {
 		return Summary{}, err
 	}
 	return summary, save(ctx, tx, p, route, key, hash, summary)
@@ -466,8 +783,11 @@ func (r *Registry) testInput(ctx context.Context, p metadata.Principal, id strin
 		return result, connector.Definition{}, err
 	}
 	var ciphertext []byte
-	summary, err := scanSummary(tx.QueryRow(ctx, "SELECT "+summaryFields+`,c.config_ciphertext FROM mcpguard.connectors c
-		WHERE c.org_id=$1 AND c.id=$2`, p.OrgID, id), &ciphertext)
+	q := "SELECT " + r.summarySelect() + `,c.config_ciphertext FROM mcpguard.connectors c WHERE c.org_id=$1 AND c.id=$2`
+	if r.lifecycleAvailable {
+		q += ` AND c.archived_at IS NULL`
+	}
+	summary, err := r.scanSummary(tx.QueryRow(ctx, q, p.OrgID, id), &ciphertext)
 	if err != nil {
 		return Summary{}, connector.Definition{}, registryError(err)
 	}
@@ -501,8 +821,11 @@ func (r *Registry) SetEnabled(ctx context.Context, p metadata.Principal, id stri
 	if result, found, err := r.replay(ctx, tx, p, route, key, hash); err != nil || found {
 		return result, err
 	}
-	summary, err := scanSummary(tx.QueryRow(ctx, "SELECT "+summaryFields+` FROM mcpguard.connectors c
-		WHERE c.org_id=$1 AND c.id=$2`, p.OrgID, id), nil)
+	q := "SELECT " + r.summarySelect() + ` FROM mcpguard.connectors c WHERE c.org_id=$1 AND c.id=$2`
+	if r.lifecycleAvailable {
+		q += ` AND c.archived_at IS NULL`
+	}
+	summary, err := r.scanSummary(tx.QueryRow(ctx, q, p.OrgID, id), nil)
 	if err != nil {
 		return Summary{}, registryError(err)
 	}
@@ -512,8 +835,8 @@ func (r *Registry) SetEnabled(ctx context.Context, p metadata.Principal, id stri
 	if summary.Enabled == enabled {
 		return summary, save(ctx, tx, p, route, key, hash, summary)
 	}
-	summary, err = scanSummary(tx.QueryRow(ctx, `UPDATE mcpguard.connectors AS c SET enabled=$3,revision=c.revision+1
-		WHERE c.org_id=$1 AND c.id=$2 RETURNING `+summaryFields, p.OrgID, id, enabled), nil)
+	summary, err = r.scanSummary(tx.QueryRow(ctx, `UPDATE mcpguard.connectors AS c SET enabled=$3,revision=c.revision+1
+		WHERE c.org_id=$1 AND c.id=$2 RETURNING `+r.summarySelect(), p.OrgID, id, enabled), nil)
 	if err != nil {
 		return Summary{}, registryError(err)
 	}
@@ -521,7 +844,7 @@ func (r *Registry) SetEnabled(ctx context.Context, p metadata.Principal, id stri
 	if enabled {
 		event = "ENABLED"
 	}
-	if err = audit(ctx, tx, p, summary, event); err != nil {
+	if err = r.audit(ctx, tx, p, summary, event, ""); err != nil {
 		return Summary{}, err
 	}
 	return summary, save(ctx, tx, p, route, key, hash, summary)
@@ -544,8 +867,13 @@ func (r *Registry) Events(ctx context.Context, p metadata.Principal, id string) 
 	if !exists {
 		return nil, ErrNotFound
 	}
-	rows, err := tx.Query(ctx, `SELECT event_type,revision,principal_id::text,created_at FROM mcpguard.connector_audit
-		WHERE org_id=$1 AND connector_id=$2 ORDER BY seq DESC LIMIT 100`, p.OrgID, id)
+	q := `SELECT event_type,revision,principal_id::text,created_at FROM mcpguard.connector_audit
+		WHERE org_id=$1 AND connector_id=$2 ORDER BY seq DESC LIMIT 100`
+	if r.lifecycleAvailable {
+		q = `SELECT event_type,revision,principal_id::text,coalesce(detail_code,''),created_at FROM mcpguard.connector_audit
+			WHERE org_id=$1 AND connector_id=$2 ORDER BY seq DESC LIMIT 100`
+	}
+	rows, err := tx.Query(ctx, q, p.OrgID, id)
 	if err != nil {
 		return nil, ErrUnavailable
 	}
@@ -553,7 +881,13 @@ func (r *Registry) Events(ctx context.Context, p metadata.Principal, id string) 
 	out := make([]Event, 0)
 	for rows.Next() {
 		var event Event
-		if rows.Scan(&event.Type, &event.Revision, &event.ActorID, &event.At) != nil {
+		var scanErr error
+		if r.lifecycleAvailable {
+			scanErr = rows.Scan(&event.Type, &event.Revision, &event.ActorID, &event.DetailCode, &event.At)
+		} else {
+			scanErr = rows.Scan(&event.Type, &event.Revision, &event.ActorID, &event.At)
+		}
+		if scanErr != nil {
 			return nil, ErrUnavailable
 		}
 		out = append(out, event)

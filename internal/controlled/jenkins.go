@@ -111,6 +111,9 @@ func (s *Service) available(resource string) bool {
 	if resource == jenkinsResource {
 		return s.JenkinsEnabled()
 	}
+	if resource == k8sResource {
+		return s.KubernetesRolloutEnabled()
+	}
 	return s.Native != nil && s.Native.Available(resource)
 }
 
@@ -251,6 +254,25 @@ func (s *Service) jenkinsPlanTarget(ctx context.Context, tx pgx.Tx, owner metada
 // the original owner's current authorization, without requiring reviewers to
 // hold a caller grant or to handle the App credentials.
 func (s *Service) checkReviewBinding(ctx context.Context, tx pgx.Tx, a action, args map[string]any) error {
+	if a.Tool == K8sRolloutRestartTool {
+		owner := metadata.Principal{OrgID: a.Org, ID: a.Owner}
+		if err := tx.QueryRow(ctx, `SELECT token_hash FROM mcpguard.principals
+ WHERE org_id=$1 AND id=$2 AND enabled AND expires_at>clock_timestamp()`, a.Org, a.Owner).Scan(&owner.TokenHash); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrConflict
+			}
+			return err
+		}
+		owner, err := s.k8sRolloutAccess(ctx, tx, owner)
+		if err != nil {
+			return err
+		}
+		if owner.ScopeID != a.Scope {
+			return ErrConflict
+		}
+		_, err = s.k8sRolloutPlanTarget(ctx, tx, owner, a, args)
+		return err
+	}
 	if a.Tool != JenkinsSubmitTool || text(args, "connectorId") == "" {
 		if a.Binding != s.resourceBinding(a.Resource) {
 			return ErrConflict

@@ -40,7 +40,7 @@ func validateBuiltin(ctx context.Context, egress *EgressPolicy, kind Kind, rawCo
 	if err := decodeStrictJSON(rawConfig, &cfg); err != nil {
 		return nil, ErrInput
 	}
-	p := &Providers{policy: egress}
+	p := &Providers{policy: egress, governor: governorFromContext(ctx)}
 	normalized, err := p.validateBuiltinConfig(ctx, kind, cfg, creds)
 	if err != nil {
 		return nil, err
@@ -131,7 +131,7 @@ func (postgresProvider) Execute(ctx context.Context, egress *EgressPolicy, def D
 		return nil, err
 	}
 	def.Config = cfg
-	p := &Providers{policy: egress}
+	p := &Providers{policy: egress, governor: governorFromContext(ctx)}
 	return p.readBuiltin(ctx, def, operation, in)
 }
 
@@ -206,7 +206,7 @@ func (mysqlProvider) Execute(ctx context.Context, egress *EgressPolicy, def Defi
 		return nil, err
 	}
 	def.Config = cfg
-	p := &Providers{policy: egress}
+	p := &Providers{policy: egress, governor: governorFromContext(ctx)}
 	return p.readBuiltin(ctx, def, operation, in)
 }
 
@@ -230,7 +230,7 @@ func (redisProvider) Descriptor() ProviderDescriptor {
 			{Key: "caCertificate", Label: "CA 证书（可选）", Type: "textarea", MaxLength: 16384, Hint: "仅在使用私有 CA 时填写 PEM 证书。"},
 		},
 		CredentialFields: []FieldSpec{
-			{Key: "username", Label: "服务账号", Type: "text", Required: true, MaxLength: 256},
+			{Key: "username", Label: "服务账号（Redis 6+ ACL，5.x 可留空）", Type: "text", Required: false, MaxLength: 256},
 			{Key: "secret", Label: "密码", Type: "password", Required: true, MaxLength: 8192, Secret: true},
 		},
 		Tools: []ToolSpec{
@@ -299,7 +299,7 @@ func (redisProvider) Execute(ctx context.Context, egress *EgressPolicy, def Defi
 		return nil, err
 	}
 	def.Config = cfg
-	p := &Providers{policy: egress}
+	p := &Providers{policy: egress, governor: governorFromContext(ctx)}
 	return p.readBuiltin(ctx, def, operation, in)
 }
 
@@ -363,7 +363,7 @@ func (jenkinsProvider) Execute(ctx context.Context, egress *EgressPolicy, def De
 		return nil, err
 	}
 	def.Config = cfg
-	p := &Providers{policy: egress}
+	p := &Providers{policy: egress, governor: governorFromContext(ctx)}
 	return p.readBuiltin(ctx, def, operation, in)
 }
 
@@ -388,11 +388,13 @@ func (kubernetesProvider) Kind() Kind { return Kubernetes }
 
 func (kubernetesProvider) Descriptor() ProviderDescriptor {
 	return ProviderDescriptor{
-		Kind:  Kubernetes,
-		Label: "Kubernetes",
+		Kind:             Kubernetes,
+		Label:            "Kubernetes",
+		SupportsRestarts: true,
 		ConfigFields: []FieldSpec{
 			{Key: "baseUrl", Label: "服务地址", Type: "url", Required: true, MaxLength: 2048},
-			{Key: "namespace", Label: "只读命名空间", Type: "text", Required: true, MaxLength: 63},
+			{Key: "namespace", Label: "授权命名空间", Type: "text", Required: true, MaxLength: 63},
+			{Key: "allowRestarts", Label: "允许受控重启审批", Type: "boolean", Default: false, Hint: "仅具备审批授权的主体可触发 rollout restart。"},
 			{Key: "caCertificate", Label: "CA 证书（可选）", Type: "textarea", MaxLength: 16384, Hint: "仅在使用私有 CA 时填写 PEM 证书。"},
 		},
 		CredentialFields: []FieldSpec{
@@ -451,6 +453,19 @@ func (kubernetesProvider) Execute(ctx context.Context, egress *EgressPolicy, def
 		return nil, err
 	}
 	def.Config = cfg
-	p := &Providers{policy: egress}
+	p := &Providers{policy: egress, governor: governorFromContext(ctx)}
 	return p.readBuiltin(ctx, def, operation, in)
+}
+
+func (kubernetesProvider) RestartDeployment(ctx context.Context, egress *EgressPolicy, def Definition, deployment string) (RolloutRestartResult, error) {
+	cfg, err := decodeDefinitionConfig(def)
+	if err != nil {
+		return RolloutRestartResult{}, err
+	}
+	def.Config = cfg
+	if def.Type != Kubernetes || !def.Config.AllowRestarts {
+		return RolloutRestartResult{}, ErrDenied
+	}
+	p := &Providers{policy: egress, governor: governorFromContext(ctx)}
+	return p.restartDeployment(ctx, def, deployment)
 }

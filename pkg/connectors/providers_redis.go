@@ -56,18 +56,9 @@ func (p *Providers) dialRedis(ctx context.Context, def Definition) (net.Conn, *b
 		conn = secure
 	}
 	reader := bufio.NewReaderSize(conn, 1024)
-	if writeRedisCommand(conn, "AUTH", def.Credentials.Username, def.Credentials.Secret) != nil {
-		cleanup()
-		return nil, nil, nil, ErrUnavailable
-	}
-	ack, err := redisLine(reader)
-	if err != nil {
+	if err := redisAuthenticate(conn, reader, def.Credentials.Username, def.Credentials.Secret); err != nil {
 		cleanup()
 		return nil, nil, nil, err
-	}
-	if ack != "+OK" {
-		cleanup()
-		return nil, nil, nil, ErrUnavailable
 	}
 	return conn, reader, cleanup, nil
 }
@@ -252,4 +243,46 @@ func redisBulk(r *bufio.Reader) ([]byte, error) {
 		return nil, ErrUnavailable
 	}
 	return value[:count], nil
+}
+
+// redisAuthenticate supports both Redis 6+ ACL (AUTH user pass) and Redis 5.x
+// legacy password-only AUTH (AUTH pass) when username is empty or "default".
+func redisAuthenticate(conn net.Conn, reader *bufio.Reader, username, secret string) error {
+	if username == "" {
+		if writeRedisCommand(conn, "AUTH", secret) != nil {
+			return ErrUnavailable
+		}
+		ack, err := redisLine(reader)
+		if err != nil {
+			return err
+		}
+		if ack != "+OK" {
+			return ErrUnavailable
+		}
+		return nil
+	}
+	if writeRedisCommand(conn, "AUTH", username, secret) != nil {
+		return ErrUnavailable
+	}
+	ack, err := redisLine(reader)
+	if err != nil {
+		return err
+	}
+	if ack == "+OK" {
+		return nil
+	}
+	// Redis 5.x rejects 2-arg AUTH with "-ERR wrong number of arguments" or syntax error.
+	if username == "default" && strings.HasPrefix(ack, "-ERR ") {
+		if writeRedisCommand(conn, "AUTH", secret) != nil {
+			return ErrUnavailable
+		}
+		ack2, err := redisLine(reader)
+		if err != nil {
+			return err
+		}
+		if ack2 == "+OK" {
+			return nil
+		}
+	}
+	return ErrUnavailable
 }
