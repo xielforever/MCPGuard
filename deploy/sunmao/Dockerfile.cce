@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 FROM swr.cn-east-2.myhuaweicloud.com/dx_x2era/golang:1.26.8 AS build
 WORKDIR /src
+ENV GOPROXY=https://repo.huaweicloud.com/repository/goproxy/,direct
+ENV GOSUMDB=off
 COPY go.mod go.sum ./
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
