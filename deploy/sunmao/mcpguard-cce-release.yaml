@@ -189,8 +189,11 @@ steps:
     name: verify-gateway
     namespace: ${NAMESPACE}
     deployment: zhiqi
+    http_url: http://zhiqi-console.${NAMESPACE}.svc:8080/readyz
     timeout_secs: 180
     poll_interval_secs: 5
+    retries: 3
+    retry_delay_secs: 5
     when: '${DEPLOY} == "true"'
 
   - type: health_check
@@ -200,6 +203,8 @@ steps:
     http_url: http://zhiqi-console.${NAMESPACE}.svc:8080/readyz
     timeout_secs: 180
     poll_interval_secs: 5
+    retries: 3
+    retry_delay_secs: 5
     when: '${DEPLOY} == "true"'
 
   - type: print
