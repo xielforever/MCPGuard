@@ -1,3 +1,4 @@
+# 生产环境覆盖值。一套 Chart，多套 values；Secret 名称按环境隔离。
 # CCE 首版生产发布值（非秘密）。
 # SunMao 流水线通过 --set-string 覆盖 image.tag、Nacos、元数据库与 Secret 名称。
 image:

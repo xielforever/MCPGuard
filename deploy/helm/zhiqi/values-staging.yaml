@@ -1,0 +1,37 @@
+# staging 环境覆盖值。一套 Chart，多套 values；Secret 名称按环境隔离。
+image:
+  repository: swr.cn-east-2.myhuaweicloud.com/dx_x2era/zhiqi
+  digest: ''
+  tag: ''
+  pullSecrets:
+  - name: default-secret
+nacos:
+  url: http://infra-core-nacos-headless.infra.svc.cluster.local:8848/nacos
+  namespaceId: zhiqi-staging
+  group: ZHIQI
+  dataId: metadata-pg.json
+  authSecret: zhiqi-staging-nacos
+metadata:
+  caSecret: zhiqi-staging-postgres-ca
+  passwordSecret: zhiqi-staging-postgres
+  passwordKey: password
+runtimeSecret: zhiqi-staging-runtime
+consoleSecret: zhiqi-staging-console
+connectorAllowedCIDRs: 127.0.0.1/32
+console:
+  enabled: true
+  replicas: 1
+  listen: 0.0.0.0:8080
+  servicePort: 8080
+gateway:
+  servicePort: 18082
+  ingress:
+    listen: 0.0.0.0:18080
+    port: 18080
+    target: 127.0.0.1:18082
+jenkinsProxy:
+  enabled: false
+migration:
+  mode: ''
+  runId: ''
+  dsnSecret: zhiqi-staging-migration
