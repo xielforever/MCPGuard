@@ -22,29 +22,30 @@ import (
 )
 
 type connectorRuntime struct {
-	registry  *connectors.Registry
-	providers *connector.Providers
+	registry   *connectors.Registry
+	providers  *connector.Providers
+	registered []string
 }
 
-type connectorTool struct {
-	name, description string
-	kind              connector.Kind
-	operation, arg    string
-	limit             int
+type registeredConnectorTool struct {
+	spec connector.ToolSpec
+	kind connector.Kind
 }
 
-var connectorTools = []connectorTool{
-	{name: "connector.list", description: "List enabled connectors granted to the current caller. Use their IDs with the matching connector tools."},
-	{name: "connector.pg.list_tables", description: "List accessible tables in a PostgreSQL connector's configured schema.", kind: connector.PostgreSQL, operation: connector.ListTables},
-	{name: "connector.mysql.list_tables", description: "List accessible base tables in the MySQL App's configured database.", kind: connector.MySQL, operation: connector.ListTables},
-	{name: "connector.mysql.list_columns", description: "List fields of one table in the MySQL App's configured database. Use the unqualified table name from list_tables.", kind: connector.MySQL, operation: connector.ListColumns, arg: "table", limit: connector.MaxMySQLIdentifierBytes},
-	{name: "connector.redis.get", description: "Get a key within a Redis connector's configured key prefix.", kind: connector.Redis, operation: connector.GetKey, arg: "key", limit: connector.MaxRedisKeyBytes},
-	{name: "connector.jenkins.list_jobs", description: "List jobs in a Jenkins connector's configured folder.", kind: connector.Jenkins, operation: connector.ListJobs},
-	{name: "connector.jenkins.describe_job", description: "Read the current parameters of a job returned by connector.jenkins.list_jobs.", kind: connector.Jenkins, operation: connector.DescribeJob, arg: "jobRef", limit: 2048},
-	{name: "connector.k8s.list_deployments", description: "Read deployments in a Kubernetes connector's configured namespace.", kind: connector.Kubernetes, operation: connector.ListDeployments},
+func (rt *connectorRuntime) toolNames() []string {
+	if rt == nil {
+		return nil
+	}
+	return rt.registered
 }
 
 func (g *Gateway) AttachConnectors(ctx context.Context, cidrs string) error {
+	return g.AttachConnectorsWithRegistry(ctx, cidrs, nil)
+}
+
+// AttachConnectorsWithRegistry mounts the connector control plane and
+// automatically registers MCP tools declared by every enabled provider in reg.
+func (g *Gateway) AttachConnectorsWithRegistry(ctx context.Context, cidrs string, reg *connector.Registry) error {
 	if g.Console == nil || g.Controlled == nil || g.connectors != nil {
 		return errors.New("connector management requires a single configured console")
 	}
@@ -56,7 +57,10 @@ func (g *Gateway) AttachConnectors(ctx context.Context, cidrs string) error {
 	if err := registry.Check(ctx); err != nil {
 		return err
 	}
-	rt := &connectorRuntime{registry, connector.NewProviders(policy)}
+	rt := &connectorRuntime{
+		registry:  registry,
+		providers: connector.NewProvidersWithRegistry(policy, reg),
+	}
 	if err := g.Controlled.AttachJenkinsApps(rt.jenkinsForBuild); err != nil {
 		return err
 	}
@@ -69,11 +73,27 @@ func (g *Gateway) AttachConnectors(ctx context.Context, cidrs string) error {
 		}
 		return previous != nil && previous(w, r, p)
 	}
-	for _, tool := range connectorTools {
-		if tool.kind == connector.MySQL && !rt.registry.MySQLAvailable() {
+	// Always register the generic connector discovery tool.
+	listTool := registeredConnectorTool{
+		spec: connector.ToolSpec{
+			Name:        "connector.list",
+			Description: "List enabled connectors granted to the current caller. Use their IDs with the matching connector tools.",
+			ReadOnly:    true,
+		},
+	}
+	g.registerConnectorTool(rt, listTool)
+	rt.registered = append(rt.registered, listTool.spec.Name)
+
+	// Dynamically register every MCP tool declared by registered providers.
+	for _, prov := range rt.providers.Registry().All() {
+		if !rt.registry.KindAllowed(prov.Kind()) {
 			continue
 		}
-		g.registerConnectorTool(rt, tool)
+		desc := prov.Descriptor()
+		for _, spec := range desc.Tools {
+			g.registerConnectorTool(rt, registeredConnectorTool{spec: spec, kind: prov.Kind()})
+			rt.registered = append(rt.registered, spec.Name)
+		}
 	}
 	g.registerJenkins(g.Controlled)
 	g.registerActionControl(g.Controlled, "RESUME")
@@ -92,23 +112,50 @@ func (rt *connectorRuntime) jenkinsForBuild(ctx context.Context, tx pgx.Tx, p me
 	return client, entry.Revision, connectorManagedError(err)
 }
 
-func (g *Gateway) registerConnectorTool(rt *connectorRuntime, tool connectorTool) {
+func buildToolSchema(tool registeredConnectorTool) (map[string]any, []string) {
 	fields := map[string]any{}
 	required := []string{}
 	if tool.kind != "" {
 		fields["connectorId"] = map[string]any{"type": "string", "format": "uuid"}
 		required = append(required, "connectorId")
 	}
-	if tool.arg != "" {
-		fields[tool.arg] = map[string]any{"type": "string", "minLength": 1, "maxLength": tool.limit}
-		required = append(required, tool.arg)
+	for _, arg := range tool.spec.Args {
+		prop := map[string]any{"type": arg.Type}
+		if arg.Description != "" {
+			prop["description"] = arg.Description
+		}
+		if arg.Type == "string" {
+			if arg.MinLength > 0 {
+				prop["minLength"] = arg.MinLength
+			}
+			if arg.MaxLength > 0 {
+				prop["maxLength"] = arg.MaxLength
+			}
+		}
+		if arg.Minimum != nil {
+			prop["minimum"] = *arg.Minimum
+		}
+		if arg.Maximum != nil {
+			prop["maximum"] = *arg.Maximum
+		}
+		fields[arg.Name] = prop
+		if arg.Required {
+			required = append(required, arg.Name)
+		}
 	}
-	openWorld, destructive := true, false
+	return fields, required
+}
+
+func (g *Gateway) registerConnectorTool(rt *connectorRuntime, tool registeredConnectorTool) {
+	fields, required := buildToolSchema(tool)
+	openWorld := true
+	destructive := !tool.spec.ReadOnly
 	g.MCP.AddTool(&mcp.Tool{
-		Name: tool.name, Description: tool.description,
+		Name:         tool.spec.Name,
+		Description:  tool.spec.Description,
 		InputSchema:  map[string]any{"type": "object", "properties": fields, "required": required, "additionalProperties": false},
 		OutputSchema: map[string]any{"type": "object"},
-		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &openWorld, DestructiveHint: &destructive},
+		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: tool.spec.ReadOnly, IdempotentHint: tool.spec.ReadOnly, OpenWorldHint: &openWorld, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		p, ok := principal(req.Extra)
 		if !ok {
@@ -127,7 +174,7 @@ func (g *Gateway) registerConnectorTool(rt *connectorRuntime, tool connectorTool
 		default:
 			return managedResult(map[string]any{"error": &SafeError{"BUSY", "DEPENDENCY", "Gateway concurrency limit reached.", "QUERY_STATUS"}}, true), nil
 		}
-		out, err := rt.call(ctx, p, tool, req.Params.Arguments, len(required))
+		out, err := rt.call(ctx, p, tool, req.Params.Arguments)
 		if err != nil {
 			return connectorToolError(err), nil
 		}
@@ -135,35 +182,72 @@ func (g *Gateway) registerConnectorTool(rt *connectorRuntime, tool connectorTool
 	})
 }
 
-func (rt *connectorRuntime) call(ctx context.Context, p metadata.Principal, tool connectorTool, raw json.RawMessage, fieldCount int) (any, error) {
-	if fieldCount == 0 && len(raw) == 0 {
+func (rt *connectorRuntime) call(ctx context.Context, p metadata.Principal, tool registeredConnectorTool, raw json.RawMessage) (any, error) {
+	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
 	fields, err := controlled.Object(raw)
-	if err != nil || len(fields) != fieldCount {
+	if err != nil {
 		return nil, connectors.ErrInput
 	}
 	if tool.kind == "" {
+		if len(fields) != 0 {
+			return nil, connectors.ErrInput
+		}
 		list, err := rt.registry.ListUsable(ctx, p)
 		return map[string]any{"connectors": list}, err
+	}
+	allowedArgs := make(map[string]connector.ToolArgSpec, len(tool.spec.Args))
+	for _, arg := range tool.spec.Args {
+		allowedArgs[arg.Name] = arg
+	}
+	// Reject any unknown top-level argument.
+	for k := range fields {
+		if k == "connectorId" {
+			continue
+		}
+		if _, ok := allowedArgs[k]; !ok {
+			return nil, connectors.ErrInput
+		}
 	}
 	id, _ := fields["connectorId"].(string)
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, connectors.ErrInput
 	}
-	var input connector.ReadInput
-	if tool.arg != "" {
-		value, _ := fields[tool.arg].(string)
-		if value == "" || len(value) > tool.limit {
-			return nil, connectors.ErrInput
+	providerArgs := make(map[string]any, len(tool.spec.Args))
+	for _, arg := range tool.spec.Args {
+		val, present := fields[arg.Name]
+		if !present {
+			if arg.Required {
+				return nil, connectors.ErrInput
+			}
+			continue
 		}
-		switch tool.arg {
-		case "key":
-			input.Key = value
-		case "jobRef":
-			input.JobRef = value
-		case "table":
-			input.Table = value
+		switch arg.Type {
+		case "string":
+			str, ok := val.(string)
+			if !ok || (arg.MinLength > 0 && len(str) < arg.MinLength) || (arg.MaxLength > 0 && len(str) > arg.MaxLength) {
+				return nil, connectors.ErrInput
+			}
+			providerArgs[arg.Name] = str
+		case "integer":
+			num, ok := val.(float64)
+			if !ok || num != float64(int(num)) {
+				return nil, connectors.ErrInput
+			}
+			iv := int(num)
+			if (arg.Minimum != nil && iv < *arg.Minimum) || (arg.Maximum != nil && iv > *arg.Maximum) {
+				return nil, connectors.ErrInput
+			}
+			providerArgs[arg.Name] = iv
+		case "boolean":
+			b, ok := val.(bool)
+			if !ok {
+				return nil, connectors.ErrInput
+			}
+			providerArgs[arg.Name] = b
+		default:
+			return nil, connectors.ErrInput
 		}
 	}
 	entry, err := rt.registry.GetUsable(ctx, p, id)
@@ -173,7 +257,11 @@ func (rt *connectorRuntime) call(ctx context.Context, p metadata.Principal, tool
 	if entry.Type != tool.kind {
 		return nil, connectors.ErrInput
 	}
-	return rt.providers.Read(ctx, entry, tool.operation, input)
+	rawProviderArgs, err := json.Marshal(providerArgs)
+	if err != nil {
+		return nil, connectors.ErrInput
+	}
+	return rt.providers.Execute(ctx, entry, tool.spec.Operation, rawProviderArgs)
 }
 
 func connectorToolError(err error) *mcp.CallToolResult {
@@ -216,10 +304,28 @@ func (rt *connectorRuntime) serveConsole(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
+type consoleCreateRequest struct {
+	Name         string                `json:"name"`
+	Type         connector.Kind        `json:"type"`
+	Config       json.RawMessage       `json:"config"`
+	Credentials  connector.Credentials `json:"credentials"`
+	PrincipalIDs []string              `json:"principalIds"`
+}
+
 func (rt *connectorRuntime) consoleCommand(ctx context.Context, w http.ResponseWriter, r *http.Request, p metadata.Principal, tail string) (any, error) {
 	if tail == "" && r.Method == http.MethodGet {
 		list, err := rt.registry.ListAdmin(ctx, p)
 		return map[string]any{"connectors": list}, err
+	}
+	if tail == "/providers" && r.Method == http.MethodGet {
+		all := rt.providers.Registry().Descriptors()
+		available := make([]connector.ProviderDescriptor, 0, len(all))
+		for _, desc := range all {
+			if rt.registry.KindAllowed(desc.Kind) {
+				available = append(available, desc)
+			}
+		}
+		return map[string]any{"providers": available}, nil
 	}
 	parts := strings.Split(strings.TrimPrefix(tail, "/"), "/")
 	id := parts[0]
@@ -232,18 +338,27 @@ func (rt *connectorRuntime) consoleCommand(ctx context.Context, w http.ResponseW
 		return nil, connectors.ErrInput
 	}
 	if tail == "" && r.Method == http.MethodPost {
-		var data connectors.CreateInput
-		if err := decodeConnectorBody(w, r, &data); err != nil {
+		var req consoleCreateRequest
+		if err := decodeConnectorBody(w, r, &req); err != nil {
 			return nil, err
 		}
-		if data.Type == connector.MySQL && !rt.registry.MySQLAvailable() {
+		if !rt.registry.KindAllowed(req.Type) {
 			return nil, connectors.ErrUnavailable
 		}
-		config, err := rt.providers.Validate(ctx, data.Type, data.Config, data.Credentials)
+		normalized, err := rt.providers.ValidateRaw(ctx, req.Type, req.Config, req.Credentials)
 		if err != nil {
 			return nil, err
 		}
-		data.Config = config
+		var legacyCfg connector.Config
+		_ = json.Unmarshal(normalized, &legacyCfg)
+		data := connectors.CreateInput{
+			Name:         req.Name,
+			Type:         req.Type,
+			Config:       legacyCfg,
+			RawConfig:    normalized,
+			Credentials:  req.Credentials,
+			PrincipalIDs: req.PrincipalIDs,
+		}
 		return rt.registry.Create(ctx, p, data, key)
 	}
 	if _, err := uuid.Parse(id); err != nil {

@@ -84,8 +84,8 @@ func New(root context.Context, s *metadata.Store, r *nativepg.Reader) *Gateway {
 			if g.Controlled != nil {
 				allowed := map[string]bool{"audit.list": true, "gateway.health": true, "action.status": true, "action.resume": true, "action.cancel": true, "history.list": true, "history.get_result": true}
 				if cur.CanRead && g.connectors != nil {
-					for _, tool := range connectorTools {
-						allowed[tool.name] = true
+					for _, name := range g.connectors.toolNames() {
+						allowed[name] = true
 					}
 				}
 				if g.Resources != nil {

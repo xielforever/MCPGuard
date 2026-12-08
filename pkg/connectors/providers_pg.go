@@ -97,6 +97,9 @@ func (p *Providers) listTables(ctx context.Context, def Definition) (any, error)
 
 func postgresReadError(err error) error {
 	var pgErr *pgconn.PgError
+	if errors.Is(err, ErrEgressDenied) {
+		return ErrEgressDenied
+	}
 	if errors.Is(err, ErrDenied) || (errors.As(err, &pgErr) &&
 		(pgErr.Code == "42501" || pgErr.Code == "28P01" || pgErr.Code == "28000")) {
 		return ErrDenied

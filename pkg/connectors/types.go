@@ -1,6 +1,10 @@
 package connectors
 
-import "errors"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+)
 
 // MaxRedisKeyBytes is the connector's limit for both probes and reads.
 const MaxRedisKeyBytes = 1024
@@ -29,12 +33,15 @@ const (
 )
 
 var (
-	ErrInput       = errors.New("invalid connector input")
-	ErrDenied      = errors.New("connector access denied")
-	ErrUnavailable = errors.New("connector unavailable")
+	ErrInput        = errors.New("invalid connector input")
+	ErrDenied       = errors.New("connector access denied")
+	ErrUnavailable  = errors.New("connector unavailable")
+	ErrEgressDenied = fmt.Errorf("%w: destination outside allowed egress policy", ErrDenied)
+	ErrAuthFailed   = fmt.Errorf("%w: backend authentication failed", ErrDenied)
+	ErrTLSError     = fmt.Errorf("%w: tls handshake or certificate verification failed", ErrUnavailable)
 )
 
-// Config contains the endpoint, resource scope and capabilities for one backend kind.
+// Config contains the endpoint, resource scope and capabilities for built-in backends.
 type Config struct {
 	Host          string `json:"host,omitempty"`
 	Port          int    `json:"port,omitempty"`
@@ -64,9 +71,10 @@ type Definition struct {
 	ID          string
 	OrgID       string
 	Type        Kind
-	Revision    int64       `json:"-"`
-	Config      Config      `json:"-"`
-	Credentials Credentials `json:"-"`
+	Revision    int64           `json:"-"`
+	Config      Config          `json:"-"`
+	RawConfig   json.RawMessage `json:"-"`
+	Credentials Credentials     `json:"-"`
 }
 
 // ReadInput carries the operation-specific selector.

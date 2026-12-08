@@ -124,6 +124,9 @@ func listMySQLColumns(ctx context.Context, db *sql.DB, database, table string) (
 }
 
 func mysqlReadError(err error) error {
+	if errors.Is(err, ErrEgressDenied) {
+		return ErrEgressDenied
+	}
 	if errors.Is(err, ErrDenied) {
 		return ErrDenied
 	}
