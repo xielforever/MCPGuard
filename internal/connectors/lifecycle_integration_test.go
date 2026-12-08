@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,6 +98,14 @@ func TestRegistryW4RA03LifecycleAndGroupGrants(t *testing.T) {
 	}, uuid.NewString())
 	if err != nil {
 		t.Fatalf("Create with group grant failed: %v", err)
+	}
+	detail, err := registry.GetAdmin(ctx, owner, created.ID)
+	if err != nil || len(detail.GroupIDs) != 1 || detail.GroupIDs[0] != groupID || len(detail.Config) == 0 {
+		t.Fatalf("GetAdmin returned unexpected detail: %+v err=%v", detail, err)
+	}
+	rawDetail, _ := json.Marshal(detail)
+	if strings.Contains(string(rawDetail), initialSecret) {
+		t.Fatal("GetAdmin leaked connector secret")
 	}
 
 	// 2. TestDetail failure records probeCode & audit detailCode

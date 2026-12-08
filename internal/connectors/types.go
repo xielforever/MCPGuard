@@ -49,6 +49,15 @@ type Summary struct {
 	ArchivedAt *time.Time     `json:"archivedAt,omitempty"`
 }
 
+// Detail is the admin-only view of a connector including its non-secret config
+// and current principal/group grants. Credentials are never included.
+type Detail struct {
+	Summary
+	Config       json.RawMessage `json:"config"`
+	PrincipalIDs []string        `json:"principalIds"`
+	GroupIDs     []string        `json:"groupIds,omitempty"`
+}
+
 type Event struct {
 	Type       string    `json:"type"`
 	Revision   int64     `json:"revision"`

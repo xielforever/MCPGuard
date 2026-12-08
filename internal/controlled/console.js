@@ -34,15 +34,15 @@
     UPDATED: '更新配置', GRANTS_UPDATED: '更新授权', ARCHIVED: '归档'
   };
   const connectorProbeCodes = {
-    OK: '连接正常', DNS_FAILED: 'DNS 解析失败', EGRESS_DENIED: '出口策略拦截',
-    TLS_FAILED: 'TLS/证书失败', AUTH_FAILED: '认证失败', PERMISSION_DENIED: '权限不足',
-    TIMEOUT: '连接超时', UNREACHABLE: '目标不可达', PROTOCOL_ERROR: '协议不兼容'
+    OK: '连接正常', INVALID_INPUT: '配置或参数无效', EGRESS_DENIED: '出口策略拦截',
+    TLS_ERROR: 'TLS/证书校验失败', AUTH_FAILED: '认证失败', SCOPE_DENIED: '权限或范围不足',
+    TIMEOUT: '连接超时', UNAVAILABLE: '目标不可达或协议错误'
   };
   const circuitStates = {
     CLOSED: ['正常', 'success'], OPEN: ['熔断中', 'danger'], HALF_OPEN: ['半开探测', 'warning']
   };
   const actionStates = new Set(Object.keys(globalThis.MCPGuardUIStateLabels.action));
-  let snapshot = null, csrf = '', epoch = 0, page = 0, detail = null, selectedID = '';
+  let snapshot = null, csrf = '', epoch = 0, page = 0, detail = null, selectedID = '', providerDescriptors = null;
   let detailSeq = 0, stateSeq = 0, pending = null, queueSearch = '';
   let audit = {after: '0', rows: [], loaded: false, ended: false, busy: false};
   let motion = true;
@@ -59,7 +59,7 @@
   }
   function resetIdentity() {
     epoch++; stateSeq++; detailSeq++;
-    snapshot = null; csrf = ''; detail = null; pending = null; selectedID = ''; page = 0; queueSearch = '';
+    snapshot = null; csrf = ''; detail = null; pending = null; selectedID = ''; providerDescriptors = null; page = 0; queueSearch = '';
     audit = {after: '0', rows: [], loaded: false, ended: false, busy: false};
     ui.closeDialog(); $('confirmDialog').replaceChildren();
     $('content').replaceChildren(); $('summary').replaceChildren(); $('nav').replaceChildren();
@@ -294,8 +294,9 @@
     assertEpoch(command.epoch);
     if (pending && (!retry || pending !== command || command.busy)) throw new PublicError('已有提交待确认，请先处理上一项请求。');
     pending = command; command.busy = true; command.uncertain = false; renderRecovery();
+    let response;
     try {
-      await api(command.path, {method: command.method, body: command.body, headers: {'If-Match': '"' + command.revision + '"', 'Idempotency-Key': command.key}}, command.epoch);
+      response = await api(command.path, {method: command.method, body: command.body, headers: {'If-Match': '"' + command.revision + '"', 'Idempotency-Key': command.key}}, command.epoch);
     } catch (error) {
       if (command.epoch !== epoch) throw stale();
       command.busy = false;
@@ -309,9 +310,11 @@
       }
       throw error;
     }
-    assertEpoch(command.epoch); pending = null; renderRecovery(); showMessage(command.success, 'success'); ui.toast(command.success);
+    assertEpoch(command.epoch); pending = null; renderRecovery();
+    const outcome = typeof command.formatSuccess === 'function' ? command.formatSuccess(response) : {text: command.success, tone: 'success'};
+    showMessage(outcome.text, outcome.tone || 'success'); ui.toast(outcome.text);
     try { await refresh(); }
-    catch (error) { if (!error.silent) showMessage(command.success + ' 列表暂未刷新，请手动核对。', 'warning'); }
+    catch (error) { if (!error.silent) showMessage(outcome.text + ' 列表暂未刷新，请手动核对。', 'warning'); }
   }
   function renderRecovery() {
     const region = $('recoveryControls'); region.replaceChildren(); region.hidden = !pending;
@@ -386,84 +389,106 @@
       }
     }
 
-    function showEdit(connector) {
-      drawerSeq++;
+    async function showEdit(connector) {
+      const expected = epoch, sequence = ++drawerSeq;
       drawer.hidden = false;
-      let connection;
-      const form = ui.form(connector.name + ' · 编辑配置与轮换凭据', '仅停用态可编辑。保存后会重置测试状态并递增版本号；凭据留空则保留原凭据。', '保存修改', async () => {
-        const expected = epoch;
-        if (pending) throw new PublicError('上一项提交尚未确认，请先处理。');
-        const payload = {config: connection.readConfig()};
-        const creds = connection.readCredentials();
-        if (creds.secret || creds.username) payload.credentials = creds;
-        connection.clearSecret();
-        await submitCommand({
-          path: 'api/connectors/' + encodeURIComponent(connector.id),
-          method: 'PUT',
-          body: JSON.stringify(payload),
-          revision: connector.revision,
-          label: '更新连接器配置',
-          success: '已更新配置，请重新测试连接。',
-          target: connector.name,
-          key: crypto.randomUUID(),
-          epoch: expected
+      drawer.replaceChildren(notice('正在读取当前连接器配置…'));
+      try {
+        const current = await api('api/connectors/' + encodeURIComponent(connector.id), {}, expected);
+        if (!drawer.isConnected || sequence !== drawerSeq) return;
+        let connection;
+        const form = ui.form(connector.name + ' · 编辑配置与轮换凭据', '仅停用态可编辑。保存后会重置测试状态并递增版本号；凭据留空则保留原凭据。', '保存修改', async () => {
+          const reqEpoch = epoch;
+          if (pending) throw new PublicError('上一项提交尚未确认，请先处理。');
+          const payload = {config: connection.readConfig()};
+          const creds = connection.readCredentials();
+          if (creds.secret || creds.username) payload.credentials = creds;
+          connection.clearSecret();
+          await submitCommand({
+            path: 'api/connectors/' + encodeURIComponent(connector.id),
+            method: 'PUT',
+            body: JSON.stringify(payload),
+            revision: current.revision ?? connector.revision,
+            label: '更新连接器配置',
+            success: '已更新配置，请重新测试连接。',
+            target: connector.name,
+            key: crypto.randomUUID(),
+            epoch: reqEpoch
+          });
         });
-      });
-      const fields = el('div', null, 'connector-fields');
-      form.fields.append(fields);
-      connection = renderConnectorFields(fields, connector.type, {editing: true});
-      drawer.replaceChildren(form.element);
+        const fields = el('div', null, 'connector-fields');
+        form.fields.append(fields);
+        connection = renderConnectorFields(fields, connector.type, {editing: true, initialConfig: current.config || {}});
+        drawer.replaceChildren(form.element);
+      } catch (error) {
+        if (!error.silent && drawer.isConnected && sequence === drawerSeq) {
+          drawer.replaceChildren(notice(ui.errorText(error), 'warning'));
+        }
+        throw error;
+      }
     }
 
-    function showGrants(connector) {
-      drawerSeq++;
+    async function showGrants(connector) {
+      const expected = epoch, sequence = ++drawerSeq;
       drawer.hidden = false;
-      const users = snapshot.users.filter(user => user.enabled && user.canRead);
-      const groups = (snapshot.groups || []).filter(group => group.enabled);
-      const form = ui.form(connector.name + ' · 授权管理', '支持同时勾选直连 MCP 用户与用户组，提交将原子替换当前授权。', '保存授权', async () => {
-        const expected = epoch;
-        if (pending) throw new PublicError('上一项提交尚未确认，请先处理。');
-        const principalIds = userChecks.filter(i => i.checked).map(i => i.value);
-        const groupIds = groupChecks.filter(i => i.checked).map(i => i.value);
-        if (principalIds.length === 0 && groupIds.length === 0) {
-          throw new PublicError('请至少勾选一位 MCP 用户或一个用户组。', 400);
-        }
-        await submitCommand({
-          path: 'api/connectors/' + encodeURIComponent(connector.id) + '/grants',
-          method: 'PUT',
-          body: JSON.stringify({principalIds, groupIds}),
-          revision: connector.revision,
-          label: '更新连接器授权',
-          success: '已更新连接器授权。',
-          target: connector.name,
-          key: crypto.randomUUID(),
-          epoch: expected
+      drawer.replaceChildren(notice('正在读取当前连接器授权…'));
+      try {
+        const current = await api('api/connectors/' + encodeURIComponent(connector.id), {}, expected);
+        if (!drawer.isConnected || sequence !== drawerSeq) return;
+        const existingPrincipals = new Set(Array.isArray(current.principalIds) ? current.principalIds : []);
+        const existingGroups = new Set(Array.isArray(current.groupIds) ? current.groupIds : []);
+        const users = snapshot.users.filter(user => user.enabled && user.canRead);
+        const groups = (snapshot.groups || []).filter(group => group.enabled);
+        const form = ui.form(connector.name + ' · 授权管理', '已预填当前生效授权，支持同时勾选直连 MCP 用户与用户组，提交将原子替换当前授权。', '保存授权', async () => {
+          const reqEpoch = epoch;
+          if (pending) throw new PublicError('上一项提交尚未确认，请先处理。');
+          const principalIds = userChecks.filter(i => i.checked).map(i => i.value);
+          const groupIds = groupChecks.filter(i => i.checked).map(i => i.value);
+          if (principalIds.length === 0 && groupIds.length === 0) {
+            throw new PublicError('请至少勾选一位 MCP 用户或一个用户组。', 400);
+          }
+          await submitCommand({
+            path: 'api/connectors/' + encodeURIComponent(connector.id) + '/grants',
+            method: 'PUT',
+            body: JSON.stringify({principalIds, groupIds}),
+            revision: current.revision ?? connector.revision,
+            label: '更新连接器授权',
+            success: '已更新连接器授权。',
+            target: connector.name,
+            key: crypto.randomUUID(),
+            epoch: reqEpoch
+          });
         });
-      });
-      const userBox = el('fieldset', null, 'connector-audience');
-      userBox.append(el('legend', '直连 MCP 用户'));
-      const userList = el('div', null, 'connector-users');
-      userBox.append(userList);
-      const userChecks = users.map(u => {
-        const input = field(userList, u.name, 'checkbox');
-        input.value = u.id;
-        return input;
-      });
-      form.fields.append(userBox);
-      let groupChecks = [];
-      if (groups.length > 0) {
-        const groupBox = el('fieldset', null, 'connector-audience');
-        groupBox.append(el('legend', '授权用户组'));
-        const groupList = el('div', null, 'connector-users');
-        groupBox.append(groupList);
-        groupChecks = groups.map(g => {
-          const input = field(groupList, g.name, 'checkbox');
-          input.value = g.id;
+        const userBox = el('fieldset', null, 'connector-audience');
+        userBox.append(el('legend', '直连 MCP 用户'));
+        const userList = el('div', null, 'connector-users');
+        userBox.append(userList);
+        const userChecks = users.map(u => {
+          const input = field(userList, u.name, 'checkbox', {checked: existingPrincipals.has(u.id)});
+          input.value = u.id;
           return input;
         });
-        form.fields.append(groupBox);
+        form.fields.append(userBox);
+        let groupChecks = [];
+        if (groups.length > 0) {
+          const groupBox = el('fieldset', null, 'connector-audience');
+          groupBox.append(el('legend', '授权用户组'));
+          const groupList = el('div', null, 'connector-users');
+          groupBox.append(groupList);
+          groupChecks = groups.map(g => {
+            const input = field(groupList, g.name, 'checkbox', {checked: existingGroups.has(g.id)});
+            input.value = g.id;
+            return input;
+          });
+          form.fields.append(groupBox);
+        }
+        drawer.replaceChildren(form.element);
+      } catch (error) {
+        if (!error.silent && drawer.isConnected && sequence === drawerSeq) {
+          drawer.replaceChildren(notice(ui.errorText(error), 'warning'));
+        }
+        throw error;
       }
-      drawer.replaceChildren(form.element);
     }
 
     const rows = snapshot.connectors.map(connector => {
@@ -550,8 +575,29 @@
       catch (error) { if (!error.silent) showMessage('已保存连接器，请刷新列表后测试。', 'warning'); }
     });
     const name = field(form.fields, '连接器名称', 'text', {required: true, maxLength: 100});
-    const choices = connectorTypes.filter(item => item.value !== 'mysql' || snapshot.mysqlAvailable === true);
-    const type = field(form.fields, '连接器类型', 'select', {choices});
+    const getChoices = () => {
+      if (Array.isArray(providerDescriptors) && providerDescriptors.length > 0) {
+        return providerDescriptors.map(desc => ({value: desc.kind, label: desc.label || desc.kind, port: desc.defaultPort}));
+      }
+      return connectorTypes.filter(item => item.value !== 'mysql' || snapshot.mysqlAvailable === true);
+    };
+    const type = field(form.fields, '连接器类型', 'select', {choices: getChoices()});
+    if (!providerDescriptors) {
+      const loadEpoch = epoch;
+      api('api/connectors/providers', {}, loadEpoch).then(result => {
+        if (loadEpoch !== epoch || !Array.isArray(result.providers) || result.providers.length === 0) return;
+        providerDescriptors = result.providers;
+        if (!type.isConnected) return;
+        const prev = type.value;
+        type.replaceChildren(...getChoices().map(c => {
+          const opt = el('option', c.label);
+          opt.value = c.value;
+          return opt;
+        }));
+        if (getChoices().some(c => c.value === prev)) type.value = prev;
+        refreshFields();
+      }).catch(() => {});
+    }
     const fields = el('div', null, 'connector-fields');
     form.fields.append(fields);
     const audience = el('fieldset', null, 'connector-audience');
@@ -588,64 +634,102 @@
   }
   function renderConnectorFields(parent, type, opts = {}) {
     const editing = Boolean(opts.editing);
+    const initial = opts.initialConfig && typeof opts.initialConfig === 'object' ? opts.initialConfig : {};
     const config = [];
     const credentials = [];
-    function input(list, key, label, kind, options) {
-      const control = field(parent, label, kind, options);
+    function input(list, key, label, kind, options = {}) {
+      const merged = {...options};
+      if (Object.prototype.hasOwnProperty.call(initial, key)) {
+        if (kind === 'checkbox') merged.checked = Boolean(initial[key]);
+        else merged.value = initial[key];
+      }
+      const control = field(parent, label, kind, merged);
       list.push([key, control]);
       return control;
     }
-    const defaultPort = connectorTypes.find(item => item.value === type)?.port;
-    let tls;
-    if (defaultPort) {
-      input(config, 'host', '主机', 'text', {required: true, maxLength: 253});
-      const port = input(config, 'port', '端口', 'number', {required: true, value: defaultPort});
-      port.min = '1';
-      port.max = '65535';
-      port.step = '1';
-      tls = input(config, 'tls', '使用 TLS', 'checkbox', {checked: true});
+
+    const builtinKinds = new Set(['postgresql', 'mysql', 'redis', 'jenkins', 'kubernetes']);
+    const descriptor = Array.isArray(providerDescriptors) ? providerDescriptors.find(d => d.kind === type) : null;
+    let secretControl = null;
+
+    if (!builtinKinds.has(type) && descriptor) {
+      const renderSpec = (list, spec, isCred) => {
+        const htmlKind = spec.type === 'boolean' ? 'checkbox' : spec.secret ? 'password' : spec.type || 'text';
+        const options = {
+          required: editing && isCred ? false : Boolean(spec.required),
+          maxLength: spec.maxLength || undefined,
+          hint: editing && spec.secret ? '留空则保留原凭据。' : spec.hint || undefined
+        };
+        if (htmlKind === 'checkbox' && typeof spec.default === 'boolean') options.checked = spec.default;
+        else if (spec.default !== undefined && spec.default !== null) options.value = spec.default;
+        const ctrl = input(list, spec.key, editing && spec.secret ? spec.label + '（留空保留原凭据）' : spec.label, htmlKind, options);
+        if (htmlKind === 'number') {
+          if (spec.min !== undefined) ctrl.min = String(spec.min);
+          if (spec.max !== undefined) ctrl.max = String(spec.max);
+          ctrl.step = '1';
+        }
+        if (spec.secret) {
+          ctrl.autocomplete = 'new-password';
+          secretControl = ctrl;
+        }
+      };
+      for (const spec of (descriptor.configFields || [])) renderSpec(config, spec, false);
+      for (const spec of (descriptor.credentialFields || [])) renderSpec(credentials, spec, true);
     } else {
-      input(config, 'baseUrl', '服务地址', 'url', {required: true, maxLength: 2048});
-    }
-    if (type === 'postgresql') {
-      input(config, 'database', '数据库', 'text', {required: true, maxLength: 63});
-      input(config, 'schema', 'Schema', 'text', {required: true, maxLength: 63});
-    } else if (type === 'mysql') {
-      input(config, 'database', '数据库', 'text', {required: true, maxLength: 64,
-        hint: '兼容 MySQL 5.6 / 5.7 / 8.0+；只开放该数据库的表目录与受限只读查询。'});
-    } else if (type === 'redis') {
-      input(config, 'keyPrefix', '允许的键前缀', 'text', {required: true, maxLength: 256});
-      input(config, 'probeKey', '用于测试的键', 'text', {required: true, maxLength: 1024, hint: '使用已存在且符合允许前缀的键。'});
-    } else if (type === 'jenkins') {
-      input(config, 'folder', '任务目录', 'text', {required: true, maxLength: 512, value: '/', hint: '使用 / 表示根目录。'});
-      input(config, 'allowBuilds', '允许提交构建审批', 'checkbox', {hint: '仅具备受控构建权限的 MCP 用户可提交，构建仍需由独立审批人批准。'});
-    } else {
-      input(config, 'namespace', '命名空间', 'text', {required: true, maxLength: 63});
-      input(config, 'allowRestarts', '允许受控滚动重启', 'checkbox', {hint: '仅具备 k8s.rollout_restart 权限的 MCP 用户可提交，仍需独立审批人批准。'});
-    }
-    if (type !== 'kubernetes') {
-      const userRequired = !editing && type !== 'redis';
-      const userHint = type === 'redis' ? 'Redis 5.x 无 ACL 时可留空，6.0+ 填写 ACL 用户名。' : undefined;
-      const user = input(credentials, 'username', '服务账号', 'text', {required: userRequired, maxLength: 256, hint: userHint});
-      user.autocomplete = 'off';
-    }
-    const secretLabel = defaultPort ? '密码' : type === 'jenkins' ? 'API Token' : 'Bearer Token';
-    const secret = input(credentials, 'secret', editing ? secretLabel + '（留空保留原凭据）' : secretLabel, 'password', {required: !editing, maxLength: type === 'jenkins' ? 1024 : 8192});
-    secret.autocomplete = 'new-password';
-    const certificate = input(config, 'caCertificate', 'CA 证书（可选）', 'textarea', {hint: '仅在使用私有 CA 时填写 PEM 证书。', maxLength: 16384});
-    if (tls) {
-      tls.addEventListener('change', () => {
-        certificate.disabled = !tls.checked;
-        certificate.parentElement.hidden = !tls.checked;
-        if (!tls.checked) certificate.value = '';
-      });
+      const defaultPort = connectorTypes.find(item => item.value === type)?.port;
+      let tls;
+      if (defaultPort) {
+        input(config, 'host', '主机', 'text', {required: true, maxLength: 253});
+        const port = input(config, 'port', '端口', 'number', {required: true, value: defaultPort});
+        port.min = '1';
+        port.max = '65535';
+        port.step = '1';
+        tls = input(config, 'tls', '使用 TLS', 'checkbox', {checked: true});
+      } else {
+        input(config, 'baseUrl', '服务地址', 'url', {required: true, maxLength: 2048});
+      }
+      if (type === 'postgresql') {
+        input(config, 'database', '数据库', 'text', {required: true, maxLength: 63});
+        input(config, 'schema', 'Schema', 'text', {required: true, maxLength: 63});
+      } else if (type === 'mysql') {
+        input(config, 'database', '数据库', 'text', {required: true, maxLength: 64,
+          hint: '兼容 MySQL 5.6 / 5.7 / 8.0+；只开放该数据库的表目录与受限只读查询。'});
+      } else if (type === 'redis') {
+        input(config, 'keyPrefix', '允许的键前缀', 'text', {required: true, maxLength: 256});
+        input(config, 'probeKey', '用于测试的键', 'text', {required: true, maxLength: 1024, hint: '使用已存在且符合允许前缀的键。'});
+      } else if (type === 'jenkins') {
+        input(config, 'folder', '任务目录', 'text', {required: true, maxLength: 512, value: '/', hint: '使用 / 表示根目录。'});
+        input(config, 'allowBuilds', '允许提交构建审批', 'checkbox', {hint: '仅具备受控构建权限的 MCP 用户可提交，构建仍需由独立审批人批准。'});
+      } else {
+        input(config, 'namespace', '命名空间', 'text', {required: true, maxLength: 63});
+        input(config, 'allowRestarts', '允许受控滚动重启', 'checkbox', {hint: '仅具备 k8s.rollout_restart 权限的 MCP 用户可提交，仍需独立审批人批准。'});
+      }
+      if (type !== 'kubernetes') {
+        const userRequired = !editing && type !== 'redis';
+        const userHint = type === 'redis' ? 'Redis 5.x 无 ACL 时可留空，6.0+ 填写 ACL 用户名。' : undefined;
+        const user = input(credentials, 'username', '服务账号', 'text', {required: userRequired, maxLength: 256, hint: userHint});
+        user.autocomplete = 'off';
+      }
+      const secretLabel = defaultPort ? '密码' : type === 'jenkins' ? 'API Token' : 'Bearer Token';
+      secretControl = input(credentials, 'secret', editing ? secretLabel + '（留空保留原凭据）' : secretLabel, 'password', {required: !editing, maxLength: type === 'jenkins' ? 1024 : 8192});
+      secretControl.autocomplete = 'new-password';
+      const certificate = input(config, 'caCertificate', 'CA 证书（可选）', 'textarea', {hint: '仅在使用私有 CA 时填写 PEM 证书。', maxLength: 16384});
+      if (tls) {
+        const syncTls = () => {
+          certificate.disabled = !tls.checked;
+          certificate.parentElement.hidden = !tls.checked;
+          if (!tls.checked) certificate.value = '';
+        };
+        tls.addEventListener('change', syncTls);
+        syncTls();
+      }
     }
     function values(controls) {
       return Object.fromEntries(controls.filter(([, control]) => !control.disabled && (control.type === 'checkbox' || control.value !== ''))
         .map(([key, control]) => [key, control.type === 'checkbox' ? control.checked :
           control.type === 'number' ? control.valueAsNumber : control.value]));
     }
-    return {readConfig: () => values(config), readCredentials: () => values(credentials), clearSecret: () => { secret.value = ''; }};
+    return {readConfig: () => values(config), readCredentials: () => values(credentials), clearSecret: () => { if (secretControl) secretControl.value = ''; }};
   }
   async function connectorCommand(connector, action, trigger) {
     const expected = epoch, path = 'api/connectors/' + encodeURIComponent(connector.id);
@@ -667,6 +751,13 @@
       revision: connector.revision,
       label,
       success: test ? '已记录连接测试结果。' : archive ? '连接器已归档。' : enabled ? '连接器已启用。' : '连接器已停用。',
+      formatSuccess: test ? result => {
+        if (result && result.testStatus === 'PASSED') {
+          return {text: connector.name + ' 连接测试通过。', tone: 'success'};
+        }
+        const diag = result?.probeCode ? (connectorProbeCodes[result.probeCode] || result.probeCode) : '请查看审计记录';
+        return {text: connector.name + ' 连接测试失败：' + diag + '。', tone: 'warning'};
+      } : undefined,
       target: connector.name, key: crypto.randomUUID(), epoch: expected
     });
   }

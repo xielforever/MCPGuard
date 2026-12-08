@@ -142,3 +142,21 @@ func TestValidateReadOnlySQL(t *testing.T) {
 		}
 	}
 }
+
+func TestGovernorCloseEvictsAllResources(t *testing.T) {
+	gov := NewGovernor(GovernanceConfig{})
+	c1, c2 := &fakeCloser{}, &fakeCloser{}
+	if _, err := gov.GetOrPutResource("conn-a", 1, "pool", func() (io.Closer, error) { return c1, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gov.GetOrPutResource("conn-b", 1, "pool", func() (io.Closer, error) { return c2, nil }); err != nil {
+		t.Fatal(err)
+	}
+	gov.Close()
+	if !c1.closed.Load() || !c2.closed.Load() {
+		t.Fatalf("expected all pooled resources closed on Governor.Close, got c1=%v c2=%v", c1.closed.Load(), c2.closed.Load())
+	}
+	if len(gov.AllMetrics()) != 0 {
+		t.Fatalf("expected empty metrics after Close, got %+v", gov.AllMetrics())
+	}
+}
