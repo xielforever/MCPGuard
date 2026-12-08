@@ -32,6 +32,10 @@ params:
     type: string
     default: "zhiqi-d1f18f7"
     description: 部署使用的镜像 tag；BUILD=true 时应填本次构建的 ${COMMIT_SHA_SHORT}-${BUILD_NUMBER}
+  - name: IMAGE_DIGEST
+    type: string
+    default: ""
+    description: 可选 sha256 digest；填写后优先于 IMAGE_TAG，用于生产固定镜像
 
 steps:
   - type: git_clone
@@ -72,6 +76,7 @@ steps:
     set:
       image.repository: ${REGISTRY}/zhiqi
       image.tag: ${IMAGE_TAG}
+      image.digest: ${IMAGE_DIGEST}
       nacos.url: ${NACOS_URL}
       nacos.namespaceId: ${NACOS_NAMESPACE_ID}
       nacos.group: ${NACOS_GROUP}
@@ -158,6 +163,7 @@ steps:
     set:
       image.repository: ${REGISTRY}/zhiqi
       image.tag: ${IMAGE_TAG}
+      image.digest: ${IMAGE_DIGEST}
       nacos.url: ${NACOS_URL}
       nacos.namespaceId: ${NACOS_NAMESPACE_ID}
       nacos.group: ${NACOS_GROUP}

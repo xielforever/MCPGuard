@@ -17,6 +17,9 @@ import (
 
 const nacosMetadataTimeout = 8 * time.Second
 const nacosResponseLimit = 64 << 10
+const nacosAttempts = 3
+
+var nacosRetryDelay = 200 * time.Millisecond
 
 func loadMetadataDSN(ctx context.Context) (string, error) {
 	dsn := os.Getenv("MCPGUARD_METADATA_DSN")
@@ -70,16 +73,26 @@ func loadNacosMetadataDSN(ctx context.Context) (string, error) {
 
 	form := url.Values{"username": {nacosUser}, "password": {nacosPassword}}
 	loginURL := endpoint.JoinPath("v3/auth/user/login")
-	loginRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, loginURL.String(), strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", errors.New("invalid Nacos metadata login request")
-	}
-	loginRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var login struct {
 		AccessToken string `json:"accessToken"`
 		GlobalAdmin bool   `json:"globalAdmin"`
 	}
-	if !readNacosJSON(client, loginRequest, &login) || strings.TrimSpace(login.AccessToken) == "" {
+	if !retryNacos(func() bool {
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, loginURL.String(), strings.NewReader(form.Encode()))
+		if err != nil {
+			return false
+		}
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		var attempt struct {
+			AccessToken string `json:"accessToken"`
+			GlobalAdmin bool   `json:"globalAdmin"`
+		}
+		if !readNacosJSON(client, request, &attempt) || strings.TrimSpace(attempt.AccessToken) == "" {
+			return false
+		}
+		login = attempt
+		return true
+	}) {
 		return "", errors.New("Nacos metadata login failed")
 	}
 	if login.GlobalAdmin {
@@ -88,18 +101,30 @@ func loadNacosMetadataDSN(ctx context.Context) (string, error) {
 
 	configURL := endpoint.JoinPath("v3/client/cs/config")
 	configURL.RawQuery = url.Values{"namespaceId": {namespace}, "groupName": {group}, "dataId": {dataID}}.Encode()
-	configRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL.String(), nil)
-	if err != nil {
-		return "", errors.New("invalid Nacos metadata configuration request")
-	}
-	configRequest.Header.Set("accessToken", login.AccessToken)
 	var response struct {
 		Code *int `json:"code"`
 		Data struct {
 			Content string `json:"content"`
 		} `json:"data"`
 	}
-	if !readNacosJSON(client, configRequest, &response) || response.Code == nil || *response.Code != 0 {
+	if !retryNacos(func() bool {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL.String(), nil)
+		if err != nil {
+			return false
+		}
+		request.Header.Set("accessToken", login.AccessToken)
+		var attempt struct {
+			Code *int `json:"code"`
+			Data struct {
+				Content string `json:"content"`
+			} `json:"data"`
+		}
+		if !readNacosJSON(client, request, &attempt) || attempt.Code == nil || *attempt.Code != 0 {
+			return false
+		}
+		response = attempt
+		return true
+	}) {
 		return "", errors.New("Nacos metadata configuration could not be read")
 	}
 
@@ -108,7 +133,6 @@ func loadNacosMetadataDSN(ctx context.Context) (string, error) {
 		Port     int    `json:"port"`
 		Database string `json:"database"`
 		Username string `json:"username"`
-		Password string `json:"password"`
 	}
 	if err := json.Unmarshal([]byte(response.Data.Content), &config); err != nil {
 		return "", errors.New("Nacos metadata configuration must be a JSON object")
@@ -119,9 +143,6 @@ func loadNacosMetadataDSN(ctx context.Context) (string, error) {
 		database = strings.TrimSpace(os.Getenv("ZHIQI_METADATA_DATABASE"))
 	}
 	password := os.Getenv("ZHIQI_METADATA_PASSWORD")
-	if password == "" {
-		password = config.Password
-	}
 	port := ""
 	if config.Port > 0 {
 		port = strconv.Itoa(config.Port)
@@ -134,8 +155,11 @@ func loadNacosMetadataDSN(ctx context.Context) (string, error) {
 	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
 		return "", errors.New("Nacos metadata port must be a valid TCP port")
 	}
-	if !validMetadataHost(host) || strings.TrimSpace(config.Username) == "" || database == "" || password == "" {
-		return "", errors.New("Nacos metadata configuration requires host, database, username and password")
+	if !validMetadataHost(host) || strings.TrimSpace(config.Username) == "" || database == "" {
+		return "", errors.New("Nacos metadata configuration requires host, database and username")
+	}
+	if password == "" {
+		return "", errors.New("ZHIQI_METADATA_PASSWORD is required")
 	}
 	query := url.Values{"sslmode": {"verify-ca"}, "sslrootcert": {caFile}}
 	postgresURL := url.URL{
@@ -147,6 +171,18 @@ func loadNacosMetadataDSN(ctx context.Context) (string, error) {
 		RawQuery: query.Encode(),
 	}
 	return postgresURL.String(), nil
+}
+
+func retryNacos(fn func() bool) bool {
+	for attempt := 0; attempt < nacosAttempts; attempt++ {
+		if fn() {
+			return true
+		}
+		if attempt+1 < nacosAttempts {
+			time.Sleep(nacosRetryDelay * time.Duration(1<<attempt))
+		}
+	}
+	return false
 }
 
 func validMetadataHost(host string) bool {
