@@ -1,43 +1,53 @@
-# SunMao 发布流水线
+# SunMao 多环境发布流水线
 
-`mcpguard-cce-release.yaml` 是 MCPGuard 在本地 SunMao（`http://127.0.0.1:8888/`）上的首版生产发布流水线，配合 [CCE Helm Chart](../helm/zhiqi/README.md) 使用。
+一套 Chart（`deploy/helm/zhiqi`）+ 三套 values + 三条独立流水线。每条流水线把环境信息写死，不使用 `TARGET_ENV` 或 if/else 选择环境。
+
+| 环境 | 流水线文件 | Namespace / Release | Kubeconfig 凭据 | Values |
+| --- | --- | --- | --- | --- |
+| dev | `mcpguard-cce-dev.yaml` | `zhiqi-dev` | `mcpguard-dev-kubeconfig` | `values-dev.yaml` |
+| staging | `mcpguard-cce-staging.yaml` | `zhiqi-staging` | `mcpguard-staging-kubeconfig` | `values-staging.yaml` |
+| prod | `mcpguard-cce-prod.yaml` | `zhiqi` | `mcpguard-kubeconfig` | `values-prod.yaml` |
 
 ## 前置条件
-
-在 SunMao 中先准备：
 
 | 类型 | 名称 | 用途 |
 | --- | --- | --- |
 | 项目 | `MCPGuard` | 仓库 `https://gitee.com/Forget-Me-Not/MCPGuard.git`，默认分支 `main` |
-| 凭据 | `gitee` | 私有仓库检出（全局凭据已存在） |
-| 凭据 | `swr-auth` | 推送 `swr.cn-east-2.myhuaweicloud.com/dx_x2era/zhiqi`（全局凭据已存在） |
-| 基础镜像 | `dx_x2era/golang:1.26.8` | 已推送到 SWR，供 `Dockerfile.cce` 构建使用 |
-| 凭据 | `mcpguard-kubeconfig` | 目标 CCE 集群 kubeconfig（项目级，需新建） |
-| RBAC | `sunmao-deployment-reader` | SunMao runner 读取 `zhiqi` Deployment；应用 [`sunmao-zhiqi-reader.yaml`](sunmao-zhiqi-reader.yaml) |
-| Secret | `zhiqi-nacos` | Nacos 只读登录 |
-| Secret | `zhiqi-postgres` | PG 运行账号密码（key `password`） |
-| Secret | `zhiqi-postgres-ca` | 元数据库 CA |
-| Secret | `zhiqi-runtime` | `encryptionKey` / `planKey` |
-| Secret | `zhiqi-console` | 控制台登录 `console.json` |
-| Secret | `zhiqi-migration` | 迁移专用 DSN |
+| 凭据 | `gitee` | 私有仓库检出（全局） |
+| 凭据 | `swr-auth` | 推送 `swr.cn-east-2.myhuaweicloud.com/dx_x2era/zhiqi`（全局） |
+| 基础镜像 | `dx_x2era/golang:1.26.8` | 已推送到 SWR，供 `Dockerfile.cce` 使用 |
+| 凭据 | `mcpguard-kubeconfig` | prod 集群 kubeconfig（项目级） |
+| 凭据 | `mcpguard-dev-kubeconfig` | dev 集群 kubeconfig（项目级） |
+| 凭据 | `mcpguard-staging-kubeconfig` | staging 集群 kubeconfig（项目级） |
+| RBAC | `sunmao-deployment-reader` | SunMao runner 读取各环境 Deployment；见下方命令 |
+| Secret | `zhiqi-<env>-nacos` | Nacos 只读登录（prod 为 `zhiqi-nacos`） |
+| Secret | `zhiqi-<env>-postgres` | PG 运行账号密码（key `password`） |
+| Secret | `zhiqi-<env>-postgres-ca` | 元数据库 CA |
+| Secret | `zhiqi-<env>-runtime` | `encryptionKey` / `planKey` |
+| Secret | `zhiqi-<env>-console` | 控制台登录 `console.json` |
+| Secret | `zhiqi-<env>-migration` | 迁移专用 DSN |
 
-并把 `deploy/helm/zhiqi/values-cce.yaml` 中的 `REPLACE_*` 占位替换为目标环境实际值。
+prod 的 Secret 名称不带 `-prod`，保持 `zhiqi-nacos`、`zhiqi-postgres` 等。
 
-首次发布前应用只读 RBAC，否则 `health_check` 会因 SunMao 服务账号无权读取 Deployment 而失败：
+为每个环境的命名空间应用只读 RBAC：
 
 ```bash
-kubectl --kubeconfig <zhiqi-kubeconfig> apply -f deploy/sunmao/sunmao-zhiqi-reader.yaml
+for ns in zhiqi-dev zhiqi-staging zhiqi; do
+  sed "s/namespace: zhiqi/namespace: $ns/g" deploy/sunmao/sunmao-zhiqi-reader.yaml |
+    kubectl --kubeconfig <对应环境-kubeconfig> apply -f -
+done
 ```
 
-构建使用 [`Dockerfile.cce`](Dockerfile.cce)：SWR 的 `golang:1.26.8` 作为构建阶段，`scratch` 作为运行阶段，因此 SWR 只需要 golang 基础镜像。
+构建使用 [`Dockerfile.cce`](Dockerfile.cce)：SWR 的 `golang:1.26.8` 作为构建阶段，`scratch` 作为运行阶段。
 
-## Nacos 与数据库配置
+## Nacos 与数据库
 
 - Nacos 地址：`http://infra-core-nacos-headless.infra.svc.cluster.local:8848/nacos`
-- Namespace：`zhiqi`，Group：`ZHIQI`，Data ID：`metadata-pg.json`
-- 服务通过 `zhiqi-nacos` Secret 的 `username` / `password` 读取配置
+- Namespace：dev 为 `zhiqi-dev`，staging 为 `zhiqi-staging`，prod 为 `zhiqi`
+- Group：`ZHIQI`；Data ID：`metadata-pg.json`
+- Nacos 登录来自各环境的 `zhiqi-<env>-nacos` Secret
 
-`metadata-pg.json` 内容（`host` 支持集群内 DNS 名或 IP）：
+`metadata-pg.json` 内容（`host` 支持 DNS 名或 IP）：
 
 ```json
 {
@@ -48,24 +58,24 @@ kubectl --kubeconfig <zhiqi-kubeconfig> apply -f deploy/sunmao/sunmao-zhiqi-read
 }
 ```
 
-数据库密码不写入 Nacos，由 `zhiqi-postgres` Secret 的 `password` 字段注入。
+数据库密码不写入 Nacos，由 `zhiqi-<env>-postgres` Secret 的 `password` 字段注入。
 
 ## 导入与触发
 
 1. SunMao → 项目 → `MCPGuard` → 新建管道
-2. 切到 **YAML** 页签，粘贴 `mcpguard-cce-release.yaml` 内容并保存
-3. 推送 `main` 或手动触发，`DEPLOY=false` 只执行：检出 → 构建镜像 → `helm template` 渲染校验
-4. 需要发布时手动触发并传 `DEPLOY=true`：人工审批 → 迁移 `plan` → 迁移 `apply` → Helm `upgrade` → 网关/控制台健康检查
-5. 生产发布可额外传 `IMAGE_DIGEST=sha256:...` 固定镜像；留空时回退到 `IMAGE_TAG`
+2. 分别粘贴 `mcpguard-cce-dev.yaml`、`mcpguard-cce-staging.yaml`、`mcpguard-cce-prod.yaml`
+3. dev/staging 默认 `BUILD=true`；prod 默认 `BUILD=false`，使用 staging 验证过的 `IMAGE_DIGEST`
+4. `DEPLOY=false` 只做构建/渲染校验；`DEPLOY=true` 执行审批 → 迁移 plan/apply → Helm 发布 → 健康检查
 
 ## 迁移与回退
 
-- 迁移使用独立 Release `zhiqi-migrate`，`runId` 为 `plan${BUILD_NUMBER}` / `apply${BUILD_NUMBER}`，不覆盖主 Release `zhiqi`
-- `migration.yaml` 的 Job 增加 `ttlSecondsAfterFinished: 3600`，迁移完成后自动清理
-- 回退时把 `image.tag` 指向上一版镜像重新触发 `DEPLOY=true`；数据库回退按 [迁移回退手册](../../docs/migration-rollback-local.md) 执行
+- 每个环境使用独立迁移 Release：`zhiqi-dev-migrate`、`zhiqi-staging-migrate`、`zhiqi-migrate`
+- `migration.yaml` 的 Job 带 `ttlSecondsAfterFinished: 3600`
+- 数据库回退按 [迁移回退手册](../../docs/migration-rollback-local.md) 执行
 
 ## 安全边界
 
-- 仓库只保存非秘密值和 Secret 名称，不保存密码、kubeconfig 或令牌
-- 生产身份、目标库名、Nacos 地址和允许网段属于环境输入，需在 `values-cce.yaml` 或流水线环境变量中确认后填写
-- 首版不做旧版本/旧数据兼容，兼容与增量迁移回退在后续波次再评估
+- 环境信息、Namespace、Release、Kubeconfig 和 values 文件在每条流水线中硬编码
+- prod 只使用 `mcpguard-kubeconfig`，其权限应限制在 `zhiqi` 命名空间
+- 仓库只保存非秘密值和 Secret 名称
+- 生产发布优先使用 `IMAGE_DIGEST`，避免重新构建导致内容变化
