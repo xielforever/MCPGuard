@@ -24,6 +24,7 @@ const (
 
 type Registry struct {
 	store          *metadata.Store
+	schemaVersion  int
 	mysqlAvailable bool
 }
 
@@ -32,13 +33,31 @@ func NewRegistry(s *metadata.Store) *Registry { return &Registry{store: s} }
 // MySQLAvailable reports the capability established by the startup check.
 func (r *Registry) MySQLAvailable() bool { return r.mysqlAvailable }
 
+// PluggableProvidersAvailable reports whether schema migration 008+ is applied.
+func (r *Registry) PluggableProvidersAvailable() bool { return r.schemaVersion >= 8 }
+
+// KindAllowed reports whether kind is permitted by the active metadata schema.
+func (r *Registry) KindAllowed(kind connector.Kind) bool {
+	if r.schemaVersion >= 8 {
+		return connector.ValidKind(kind)
+	}
+	switch kind {
+	case connector.PostgreSQL, connector.Redis, connector.Jenkins, connector.Kubernetes:
+		return true
+	case connector.MySQL:
+		return r.mysqlAvailable
+	default:
+		return false
+	}
+}
+
 func (r *Registry) Check(ctx context.Context) error {
 	if r == nil || r.store == nil || r.store.Pool == nil || r.store.Vault == nil {
 		return ErrUnavailable
 	}
 	var version int
 	err := r.store.Pool.QueryRow(ctx, `SELECT coalesce(max(version),0) FROM mcpguard.schema_versions`).Scan(&version)
-	if err != nil || (version != 6 && version != 7) {
+	if err != nil || version < 6 || version > 8 {
 		return ErrUnavailable
 	}
 	var ready bool
@@ -61,7 +80,8 @@ func (r *Registry) Check(ctx context.Context) error {
 	if err != nil || !ready {
 		return ErrUnavailable
 	}
-	r.mysqlAvailable = version == 7
+	r.schemaVersion = version
+	r.mysqlAvailable = version >= 7
 	return nil
 }
 
@@ -193,7 +213,7 @@ func (r *Registry) list(ctx context.Context, p metadata.Principal, admin bool) (
 }
 
 type protectedConfig struct {
-	Config      connector.Config      `json:"config"`
+	Config      json.RawMessage       `json:"config"`
 	Credentials connector.Credentials `json:"credentials"`
 }
 
@@ -213,9 +233,11 @@ func (r *Registry) definition(orgID string, summary Summary, ciphertext []byte) 
 	if err := json.Unmarshal(account, &plain); err != nil {
 		return connector.Definition{}, ErrUnavailable
 	}
+	var legacyCfg connector.Config
+	_ = json.Unmarshal(plain.Config, &legacyCfg)
 	return connector.Definition{
 		ID: summary.ID, OrgID: orgID, Type: summary.Type, Revision: summary.Revision,
-		Config: plain.Config, Credentials: plain.Credentials,
+		Config: legacyCfg, RawConfig: plain.Config, Credentials: plain.Credentials,
 	}, nil
 }
 
@@ -323,9 +345,7 @@ func (r *Registry) Create(ctx context.Context, p metadata.Principal, input Creat
 	if !validKey(key) || input.Name == "" || utf8.RuneCountInString(input.Name) > 100 {
 		return Summary{}, ErrInput
 	}
-	switch input.Type {
-	case connector.PostgreSQL, connector.MySQL, connector.Redis, connector.Jenkins, connector.Kubernetes:
-	default:
+	if !connector.ValidKind(input.Type) || (r.schemaVersion > 0 && !r.KindAllowed(input.Type)) {
 		return Summary{}, ErrInput
 	}
 	grantees, err := normalizeGrantees(input.PrincipalIDs)
@@ -361,7 +381,14 @@ func (r *Registry) Create(ctx context.Context, p metadata.Principal, input Creat
 	if granteeCount != len(grantees) {
 		return Summary{}, ErrInput
 	}
-	plain, err := json.Marshal(protectedConfig{Config: input.Config, Credentials: input.Credentials})
+	rawCfg := input.RawConfig
+	if len(rawCfg) == 0 {
+		rawCfg, err = json.Marshal(input.Config)
+		if err != nil {
+			return Summary{}, ErrInput
+		}
+	}
+	plain, err := json.Marshal(protectedConfig{Config: rawCfg, Credentials: input.Credentials})
 	if err != nil {
 		return Summary{}, ErrInput
 	}
