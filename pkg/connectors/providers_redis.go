@@ -25,6 +25,9 @@ func (p *Providers) getKey(ctx context.Context, def Definition, key string) (any
 	}
 	raw, err := p.policy.DialContext(ctx, "tcp", net.JoinHostPort(config.Host, strconv.Itoa(config.Port)))
 	if err != nil {
+		if errors.Is(err, ErrEgressDenied) {
+			return nil, ErrEgressDenied
+		}
 		if errors.Is(err, ErrDenied) {
 			return nil, ErrDenied
 		}
