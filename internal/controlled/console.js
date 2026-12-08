@@ -145,6 +145,11 @@
       ['当前可见操作', snapshot.actions.length],
       ['已配置资源', snapshot.resources.filter(resource => resource.configured).length + ' / ' + snapshot.resources.length]
     ];
+    if (snapshot.admin && Array.isArray(snapshot.connectors)) {
+      const enabledCount = snapshot.connectors.filter(c => c.enabled).length;
+      const failedCount = snapshot.connectors.filter(c => c.testStatus === 'FAILED').length;
+      counts.push(['已启用连接器', enabledCount + ' / ' + snapshot.connectors.length + (failedCount ? '（' + failedCount + ' 异常）' : '')]);
+    }
     $('summary').replaceChildren(...counts.map(([label, value]) => { const item = el('div', null, 'summary-item'); item.append(el('span', label), el('strong', value)); return item; }));
   }
   function renderNav() {
@@ -344,14 +349,27 @@
     drawer.setAttribute('aria-live', 'polite');
     let drawerSeq = 0;
 
+    function closeDrawer() {
+      drawerSeq++;
+      drawer.hidden = true;
+      drawer.replaceChildren();
+    }
+
+    function openDrawer(title, bodyNode) {
+      drawer.hidden = false;
+      const bar = el('div', null, 'connector-drawer-bar');
+      bar.append(el('strong', title), button('收起', closeDrawer, {small: true}));
+      drawer.replaceChildren(bar, bodyNode);
+      drawer.scrollIntoView({behavior: motion ? 'smooth' : 'auto', block: 'nearest'});
+    }
+
     async function showAudit(connector) {
       const expected = epoch, sequence = ++drawerSeq;
-      drawer.hidden = false;
-      drawer.replaceChildren(notice('正在读取连接器审计…'));
+      openDrawer(connector.name + ' · 审计', notice('正在读取连接器审计…'));
       try {
         const result = await api('api/connectors/' + encodeURIComponent(connector.id) + '/events', {}, expected);
         if (!drawer.isConnected || sequence !== drawerSeq) return;
-        drawer.replaceChildren(listPanel(connector.name + ' · 审计', '', ['事件', '诊断码', '版本', '操作人', '时间'], result.events.map(event => [
+        openDrawer(connector.name + ' · 审计', listPanel(connector.name + ' · 审计', '', ['事件', '诊断码', '版本', '操作人', '时间'], result.events.map(event => [
           connectorEvents[event.type.replace(/^CONNECTOR_/, '')] || '连接器状态变更',
           event.detailCode ? (connectorProbeCodes[event.detailCode] || event.detailCode) : '—',
           String(event.revision),
@@ -359,7 +377,7 @@
         ])));
       } catch (error) {
         if (!error.silent && drawer.isConnected && sequence === drawerSeq) {
-          drawer.replaceChildren(notice(ui.errorText(error), 'warning'));
+          openDrawer(connector.name + ' · 审计', notice(ui.errorText(error), 'warning'));
         }
         throw error;
       }
@@ -367,23 +385,28 @@
 
     async function showMetrics() {
       const expected = epoch, sequence = ++drawerSeq;
-      drawer.hidden = false;
-      drawer.replaceChildren(notice('正在读取运行时治理指标…'));
+      openDrawer('连接器运行时治理指标', notice('正在读取运行时治理指标…'));
       try {
         const result = await api('api/connectors/metrics', {}, expected);
         if (!drawer.isConnected || sequence !== drawerSeq) return;
         const list = Array.isArray(result.metrics) ? result.metrics : [];
         const nameById = id => snapshot.connectors.find(c => c.id === id)?.name || ui.shortID(id);
-        drawer.replaceChildren(listPanel('连接器运行时治理指标', '展示并发占用、请求与错误计数、熔断器状态及版本化连接池数。',
-          ['连接器', '熔断状态', '活跃并发', '总请求', '错误数', '连接池'],
+        if (list.length === 0) {
+          openDrawer('连接器运行时治理指标', notice('暂无连接器调用记录。执行工具调用后会展示实时并发、熔断状态与错误诊断。', 'info'));
+          return;
+        }
+        openDrawer('连接器运行时治理指标', listPanel('连接器运行时治理指标', '展示版本、熔断状态、活跃并发、调用与失败/拒绝计数及最近错误码。',
+          ['连接器', '版本', '熔断状态', '活跃并发', '总调用', '失败', '拒绝', '最近错误码'],
           list.map(m => {
             const [clabel, ctone] = circuitStates[m.circuitState] || [m.circuitState || '正常', 'neutral'];
-            return [nameById(m.connectorId), badge(clabel, ctone), String(m.activeRequests ?? 0),
-              String(m.totalRequests ?? 0), String(m.totalErrors ?? 0), String(m.pooledResources ?? 0)];
+            const errCode = m.lastErrorCode ? (connectorProbeCodes[m.lastErrorCode] || m.lastErrorCode) : '—';
+            return [nameById(m.connectorId), 'v' + String(m.revision ?? 1), badge(clabel, ctone),
+              String(m.inFlight ?? 0), String(m.totalCalls ?? 0), String(m.failures ?? 0),
+              String(m.denied ?? 0), errCode];
           })));
       } catch (error) {
         if (!error.silent && drawer.isConnected && sequence === drawerSeq) {
-          drawer.replaceChildren(notice(ui.errorText(error), 'warning'));
+          openDrawer('连接器运行时治理指标', notice(ui.errorText(error), 'warning'));
         }
         throw error;
       }
@@ -391,8 +414,7 @@
 
     async function showEdit(connector) {
       const expected = epoch, sequence = ++drawerSeq;
-      drawer.hidden = false;
-      drawer.replaceChildren(notice('正在读取当前连接器配置…'));
+      openDrawer(connector.name + ' · 编辑配置与轮换凭据', notice('正在读取当前连接器配置…'));
       try {
         const current = await api('api/connectors/' + encodeURIComponent(connector.id), {}, expected);
         if (!drawer.isConnected || sequence !== drawerSeq) return;
@@ -419,10 +441,10 @@
         const fields = el('div', null, 'connector-fields');
         form.fields.append(fields);
         connection = renderConnectorFields(fields, connector.type, {editing: true, initialConfig: current.config || {}});
-        drawer.replaceChildren(form.element);
+        openDrawer(connector.name + ' · 编辑配置与轮换凭据', form.element);
       } catch (error) {
         if (!error.silent && drawer.isConnected && sequence === drawerSeq) {
-          drawer.replaceChildren(notice(ui.errorText(error), 'warning'));
+          openDrawer(connector.name + ' · 编辑配置与轮换凭据', notice(ui.errorText(error), 'warning'));
         }
         throw error;
       }
@@ -430,8 +452,7 @@
 
     async function showGrants(connector) {
       const expected = epoch, sequence = ++drawerSeq;
-      drawer.hidden = false;
-      drawer.replaceChildren(notice('正在读取当前连接器授权…'));
+      openDrawer(connector.name + ' · 授权管理', notice('正在读取当前连接器授权…'));
       try {
         const current = await api('api/connectors/' + encodeURIComponent(connector.id), {}, expected);
         if (!drawer.isConnected || sequence !== drawerSeq) return;
@@ -482,14 +503,20 @@
           });
           form.fields.append(groupBox);
         }
-        drawer.replaceChildren(form.element);
+        openDrawer(connector.name + ' · 授权管理', form.element);
       } catch (error) {
         if (!error.silent && drawer.isConnected && sequence === drawerSeq) {
-          drawer.replaceChildren(notice(ui.errorText(error), 'warning'));
+          openDrawer(connector.name + ' · 授权管理', notice(ui.errorText(error), 'warning'));
         }
         throw error;
       }
     }
+
+    const typeLabel = kind => {
+      const desc = Array.isArray(providerDescriptors) ? providerDescriptors.find(d => d.kind === kind) : null;
+      if (desc?.label) return desc.label;
+      return connectorTypes.find(item => item.value === kind)?.label || kind;
+    };
 
     const rows = snapshot.connectors.map(connector => {
       const [label, tone] = connectorTestStates[connector.testStatus] || ['状态待核对', 'neutral'];
@@ -500,12 +527,13 @@
       }
       const actions = el('div', null, 'table-actions');
       const toggleLabel = connector.enabled ? '停用' : '启用';
+      const canEnable = !connector.enabled && connector.testStatus === 'PASSED';
       const test = button('测试连接', trigger => connectorCommand(connector, 'test', trigger), {small: true});
-      const toggle = button(toggleLabel, trigger => connectorCommand(connector, 'toggle', trigger), {small: true});
+      const toggle = button(toggleLabel, trigger => connectorCommand(connector, 'toggle', trigger), {small: true, variant: canEnable ? 'primary' : undefined});
       const edit = button('编辑', () => showEdit(connector), {small: true});
       const grants = button('授权', () => showGrants(connector), {small: true});
-      const archive = button('归档', trigger => connectorCommand(connector, 'archive', trigger), {small: true});
       const history = button('审计', () => showAudit(connector), {small: true});
+      const archive = button('归档', trigger => connectorCommand(connector, 'archive', trigger), {small: true, variant: 'danger'});
       test.disabled = connector.enabled;
       edit.disabled = connector.enabled;
       archive.disabled = connector.enabled;
@@ -515,20 +543,20 @@
         archive.title = '停用后可归档';
       }
       toggle.disabled = !connector.enabled && connector.testStatus !== 'PASSED';
-      for (const [control, action] of [[test, '测试连接'], [toggle, toggleLabel], [edit, '编辑配置'], [grants, '管理授权'], [archive, '归档'], [history, '查看审计']]) {
+      for (const [control, action] of [[test, '测试连接'], [toggle, toggleLabel], [edit, '编辑配置'], [grants, '管理授权'], [history, '查看审计'], [archive, '归档']]) {
         control.setAttribute('aria-label', action + ' ' + connector.name);
       }
-      actions.append(test, toggle, edit, grants, archive, history);
-      const type = connectorTypes.find(item => item.value === connector.type);
+      actions.append(test, toggle, edit, grants, history, archive);
       const name = el('span', connector.name);
       name.dataset.connectorId = connector.id;
-      return [name, type?.label || connector.type, statusCell,
+      return [name, typeLabel(connector.type), statusCell,
         connector.testedAt ? ui.date(connector.testedAt) : '—',
         boolBadge(connector.enabled, '已启用', '已停用'), actions];
     });
     const connectorPanel = listPanel('连接器', '新建后先测试连接，再启用给所选 MCP 用户或用户组。', ['名称', '类型', '测试状态', '最近测试', '启停状态', '操作'], rows);
-    const metricsBtn = button('查看运行时指标', () => showMetrics(), {small: true});
-    connectorPanel.append(metricsBtn);
+    const toolbar = el('div', null, 'connector-toolbar');
+    toolbar.append(button('查看运行时指标', () => showMetrics(), {small: true}));
+    connectorPanel.append(toolbar);
     parent.append(connectorPanel, drawer);
     renderConnectorForm(parent);
   }
