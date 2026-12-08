@@ -110,6 +110,9 @@ steps:
       migration.mode: plan
       migration.runId: plan${BUILD_NUMBER}
       migration.dsnSecret: ${MIGRATION_DSN_SECRET}
+      image.repository: ${REGISTRY}/zhiqi
+      image.tag: ${IMAGE_TAG}
+      image.digest: ${IMAGE_DIGEST}
       metadata.caSecret: ${PG_CA_SECRET}
       nacos.url: ${NACOS_URL}
       nacos.namespaceId: ${NACOS_NAMESPACE_ID}
@@ -137,6 +140,9 @@ steps:
       migration.mode: apply
       migration.runId: apply${BUILD_NUMBER}
       migration.dsnSecret: ${MIGRATION_DSN_SECRET}
+      image.repository: ${REGISTRY}/zhiqi
+      image.tag: ${IMAGE_TAG}
+      image.digest: ${IMAGE_DIGEST}
       metadata.caSecret: ${PG_CA_SECRET}
       nacos.url: ${NACOS_URL}
       nacos.namespaceId: ${NACOS_NAMESPACE_ID}
