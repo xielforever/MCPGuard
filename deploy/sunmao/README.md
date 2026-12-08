@@ -13,6 +13,7 @@
 | 凭据 | `swr-auth` | 推送 `swr.cn-east-2.myhuaweicloud.com/dx_x2era/zhiqi`（全局凭据已存在） |
 | 基础镜像 | `dx_x2era/golang:1.26.8` | 已推送到 SWR，供 `Dockerfile.cce` 构建使用 |
 | 凭据 | `mcpguard-kubeconfig` | 目标 CCE 集群 kubeconfig（项目级，需新建） |
+| RBAC | `sunmao-deployment-reader` | SunMao runner 读取 `zhiqi` Deployment；应用 [`sunmao-zhiqi-reader.yaml`](sunmao-zhiqi-reader.yaml) |
 | Secret | `zhiqi-nacos` | Nacos 只读登录 |
 | Secret | `zhiqi-postgres` | PG 运行账号密码（key `password`） |
 | Secret | `zhiqi-postgres-ca` | 元数据库 CA |
@@ -21,6 +22,12 @@
 | Secret | `zhiqi-migration` | 迁移专用 DSN |
 
 并把 `deploy/helm/zhiqi/values-cce.yaml` 中的 `REPLACE_*` 占位替换为目标环境实际值。
+
+首次发布前应用只读 RBAC，否则 `health_check` 会因 SunMao 服务账号无权读取 Deployment 而失败：
+
+```bash
+kubectl --kubeconfig <zhiqi-kubeconfig> apply -f deploy/sunmao/sunmao-zhiqi-reader.yaml
+```
 
 构建使用 [`Dockerfile.cce`](Dockerfile.cce)：SWR 的 `golang:1.26.8` 作为构建阶段，`scratch` 作为运行阶段，因此 SWR 只需要 golang 基础镜像。
 
