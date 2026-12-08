@@ -310,6 +310,12 @@ type consoleCreateRequest struct {
 	Config       json.RawMessage       `json:"config"`
 	Credentials  connector.Credentials `json:"credentials"`
 	PrincipalIDs []string              `json:"principalIds"`
+	GroupIDs     []string              `json:"groupIds,omitempty"`
+}
+
+type consoleUpdateRequest struct {
+	Config      json.RawMessage        `json:"config"`
+	Credentials *connector.Credentials `json:"credentials,omitempty"`
 }
 
 func (rt *connectorRuntime) consoleCommand(ctx context.Context, w http.ResponseWriter, r *http.Request, p metadata.Principal, tail string) (any, error) {
@@ -361,6 +367,7 @@ func (rt *connectorRuntime) consoleCommand(ctx context.Context, w http.ResponseW
 			RawConfig:    normalized,
 			Credentials:  req.Credentials,
 			PrincipalIDs: req.PrincipalIDs,
+			GroupIDs:     req.GroupIDs,
 		}
 		return rt.registry.Create(ctx, p, data, key)
 	}
@@ -379,7 +386,38 @@ func (rt *connectorRuntime) consoleCommand(ctx context.Context, w http.ResponseW
 		if err := decodeConnectorBody(w, r, &struct{}{}); err != nil {
 			return nil, err
 		}
-		return rt.registry.Test(ctx, p, id, revision, key, rt.providers.Probe)
+		return rt.registry.TestDetail(ctx, p, id, revision, key, rt.providers.ProbeDetail)
+	}
+	if len(parts) == 1 && r.Method == http.MethodPut {
+		var req consoleUpdateRequest
+		if err := decodeConnectorBody(w, r, &req); err != nil {
+			return nil, err
+		}
+		var legacyCfg connector.Config
+		_ = json.Unmarshal(req.Config, &legacyCfg)
+		summary, err := rt.registry.UpdateConfig(ctx, p, id, revision, connectors.UpdateInput{
+			Config:      legacyCfg,
+			RawConfig:   req.Config,
+			Credentials: req.Credentials,
+		}, key, rt.providers.ValidateRaw)
+		if err == nil {
+			rt.providers.Governor().Evict(id)
+		}
+		return summary, err
+	}
+	if len(parts) == 2 && parts[1] == "grants" && r.Method == http.MethodPut {
+		var req connectors.GrantsInput
+		if err := decodeConnectorBody(w, r, &req); err != nil {
+			return nil, err
+		}
+		return rt.registry.SetGrants(ctx, p, id, revision, req, key)
+	}
+	if len(parts) == 1 && r.Method == http.MethodDelete {
+		summary, err := rt.registry.Archive(ctx, p, id, revision, key)
+		if err == nil {
+			rt.providers.Governor().Evict(id)
+		}
+		return summary, err
 	}
 	if len(parts) == 1 && r.Method == http.MethodPatch {
 		var data struct {
