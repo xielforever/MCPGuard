@@ -25,3 +25,7 @@ ALTER TABLE mcpguard.connector_audit ADD CONSTRAINT connector_audit_event_type_c
   CHECK (event_type IN ('CREATED','UPDATED','GRANTS_UPDATED','TEST_PASSED','TEST_FAILED','ENABLED','DISABLED','ARCHIVED'));
 
 REVOKE ALL ON mcpguard.connector_group_grants FROM PUBLIC;
+
+ALTER TABLE mcpguard.control_resources DROP CONSTRAINT IF EXISTS control_resources_name_check;
+ALTER TABLE mcpguard.control_resources ADD CONSTRAINT control_resources_name_check
+  CHECK (name IN ('demo.pg','demo.redis','demo.directory','demo.inventory','jenkins','kubernetes'));

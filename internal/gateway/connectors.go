@@ -64,6 +64,9 @@ func (g *Gateway) AttachConnectorsWithRegistry(ctx context.Context, cidrs string
 	if err := g.Controlled.AttachJenkinsApps(rt.jenkinsForBuild); err != nil {
 		return err
 	}
+	if err := g.Controlled.AttachKubernetesRolloutApps(rt.k8sRolloutForRestart); err != nil {
+		return err
+	}
 	g.connectors = rt
 	g.Console.ConnectorRegistry = registry
 	previous := g.Console.APIExtension
@@ -96,6 +99,7 @@ func (g *Gateway) AttachConnectorsWithRegistry(ctx context.Context, cidrs string
 		}
 	}
 	g.registerJenkins(g.Controlled)
+	g.registerK8sRollout(g.Controlled)
 	g.registerActionControl(g.Controlled, "RESUME")
 	return nil
 }
@@ -110,6 +114,30 @@ func (rt *connectorRuntime) jenkinsForBuild(ctx context.Context, tx pgx.Tx, p me
 	}
 	client, err := rt.providers.JenkinsForBuild(entry)
 	return client, entry.Revision, connectorManagedError(err)
+}
+
+func (rt *connectorRuntime) k8sRolloutForRestart(ctx context.Context, tx pgx.Tx, p metadata.Principal, id string) (controlled.K8sRolloutTarget, error) {
+	entry, err := rt.registry.GetUsableInTx(ctx, tx, p, id)
+	if err != nil {
+		return controlled.K8sRolloutTarget{}, connectorManagedError(err)
+	}
+	if entry.Type != connector.Kubernetes || !entry.Config.AllowRestarts {
+		return controlled.K8sRolloutTarget{}, controlled.ErrDenied
+	}
+	revText := strconv.FormatInt(entry.Revision, 10)
+	binding := "k8s-app-v1/" + entry.ID + "/" + revText + "/" + entry.Config.BaseURL + "/" + entry.Config.Namespace
+	return controlled.K8sRolloutTarget{
+		Binding:   binding,
+		Revision:  entry.Revision,
+		Namespace: entry.Config.Namespace,
+		Execute: func(execCtx context.Context, deployment string) (any, error) {
+			result, execErr := rt.providers.RestartKubernetesDeployment(execCtx, entry, deployment)
+			if execErr != nil {
+				return nil, connectorManagedError(execErr)
+			}
+			return result, nil
+		},
+	}, nil
 }
 
 func buildToolSchema(tool registeredConnectorTool) (map[string]any, []string) {

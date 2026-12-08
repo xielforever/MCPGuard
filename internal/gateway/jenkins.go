@@ -114,12 +114,20 @@ func jenkinsToolError(err error) *mcp.CallToolResult {
 
 func (g *Gateway) controlManagedAction(ctx context.Context, s *controlled.Service, p metadata.Principal, id, operation string) (map[string]any, error) {
 	if operation == "RESUME" && g.Reader == nil {
-		if !s.JenkinsEnabled() {
-			return nil, controlled.ErrDenied
+		var owned bool
+		if s.JenkinsEnabled() {
+			ok, err := s.OwnsJenkinsAction(ctx, p, id)
+			if err != nil {
+				return nil, err
+			}
+			owned = ok
 		}
-		owned, err := s.OwnsJenkinsAction(ctx, p, id)
-		if err != nil {
-			return nil, err
+		if !owned && s.KubernetesRolloutEnabled() {
+			ok, err := s.OwnsKubernetesRolloutAction(ctx, p, id)
+			if err != nil {
+				return nil, err
+			}
+			owned = ok
 		}
 		if !owned {
 			return nil, controlled.ErrDenied

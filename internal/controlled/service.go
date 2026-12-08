@@ -28,8 +28,9 @@ type Service struct {
 	Store   *metadata.Store
 	Native  Executor
 	Tools   []Tool
-	Origin  string
-	jenkins *jenkinsIntegration
+	Origin     string
+	jenkins    *jenkinsIntegration
+	k8sRollout *k8sRolloutIntegration
 }
 
 func New(s *metadata.Store, n Executor, origin string) (*Service, error) {
@@ -205,6 +206,9 @@ func (s *Service) Create(ctx context.Context, p metadata.Principal, name string,
 	if name == JenkinsSubmitTool {
 		return s.SubmitJenkinsBuild(ctx, p, raw)
 	}
+	if name == K8sRolloutRestartTool {
+		return s.SubmitKubernetesRolloutRestart(ctx, p, raw)
+	}
 	t, ok := s.Tool(name)
 	if !ok || name == "pg.get_demo_item" {
 		return nil, ErrInput
@@ -370,6 +374,7 @@ func (s *Service) control(ctx context.Context, p metadata.Principal, id, op stri
 	outcome := "STATE_RETURNED"
 	run := false
 	var jenkinsClient *jenkins.Client
+	var k8sTarget K8sRolloutTarget
 	if (a.State == "PENDING_APPROVAL" || a.State == "READY") && !a.Expires.After(time.Now()) {
 		if e = s.state(ctx, tx, &a, "EXPIRED", "ACTION_EXPIRED"); e != nil {
 			return nil, e
@@ -412,6 +417,13 @@ func (s *Service) control(ctx context.Context, p metadata.Principal, id, op stri
 					}
 					valid = targetErr == nil
 					jenkinsClient = target.client
+				} else if a.Tool == K8sRolloutRestartTool {
+					target, targetErr := s.k8sRolloutPlanTarget(ctx, tx, cur, a, args)
+					if targetErr != nil && !errors.Is(targetErr, ErrDenied) && !errors.Is(targetErr, ErrConflict) && !errors.Is(targetErr, ErrInput) {
+						return nil, targetErr
+					}
+					valid = targetErr == nil
+					k8sTarget = target
 				} else {
 					valid = a.Binding == s.resourceBinding(a.Resource)
 				}
@@ -450,7 +462,7 @@ func (s *Service) control(ctx context.Context, p metadata.Principal, id, op stri
 		return nil, e
 	}
 	if run {
-		if e = s.execute(ctx, a, jenkinsClient); e != nil {
+		if e = s.execute(ctx, a, jenkinsClient, k8sTarget); e != nil {
 			return nil, e
 		}
 		a, e = scan(s.Store.Pool.QueryRow(ctx, actionSelect+` WHERE a.org_id=$1 AND a.id=$2 AND a.principal_id=$3`, p.OrgID, id, p.ID))
@@ -515,7 +527,7 @@ func final(a action, o Outcome) map[string]any {
 	}
 	return map[string]any{"kind": "FINAL", "actionId": a.ID, "attemptId": a.Attempt, "executionId": a.Execution, "requestStatus": status, "dispatchState": o.Dispatch, "sideEffectStatus": o.SideEffect, "data": o.Data, "error": safe, "metadata": map[string]any{"encoding": "json", "truncated": false, "observedAt": time.Now().UTC()}}
 }
-func (s *Service) execute(ctx context.Context, a action, jenkinsClient *jenkins.Client) error {
+func (s *Service) execute(ctx context.Context, a action, jenkinsClient *jenkins.Client, k8sTarget K8sRolloutTarget) error {
 	ctx, cancel := context.WithDeadline(ctx, a.Deadline)
 	defer cancel()
 	done := make(chan struct{})
@@ -546,7 +558,9 @@ func (s *Service) execute(ctx context.Context, a action, jenkinsClient *jenkins.
 		nctx, done := context.WithTimeout(ctx, time.Duration(t.Limits.Timeout)*time.Millisecond)
 		if a.Tool == JenkinsSubmitTool && jenkinsClient != nil {
 			o = executeJenkins(nctx, jenkinsClient, args)
-		} else if t.Resource != jenkinsResource && s.Native != nil {
+		} else if a.Tool == K8sRolloutRestartTool && k8sTarget.Execute != nil {
+			o = executeK8sRollout(nctx, k8sTarget, args)
+		} else if t.Resource != jenkinsResource && t.Resource != k8sResource && s.Native != nil {
 			o = s.Native.Execute(nctx, t, a.Scope, args)
 		}
 		done()
