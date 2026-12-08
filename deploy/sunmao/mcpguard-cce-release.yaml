@@ -39,18 +39,18 @@ params:
 
 steps:
   - type: git_clone
-    name: clone
+    name: 检出代码
     url: ""
     branch: main
     credential: gitee
     workspace: true
 
   - type: print
-    name: build-info
+    name: 构建信息
     message: "MCPGuard branch=${BRANCH} commit=${COMMIT_SHA_SHORT} build=#${BUILD_NUMBER} image=${REGISTRY}/zhiqi:${IMAGE_TAG} deploy=${DEPLOY}"
 
   - type: kaniko_build
-    name: build-image
+    name: 构建镜像
     dockerfile: deploy/sunmao/Dockerfile.cce
     context: .
     destination: ${REGISTRY}/zhiqi:${COMMIT_SHA_SHORT}-${BUILD_NUMBER}
@@ -63,7 +63,7 @@ steps:
       memory: 4Gi
 
   - type: helm_deploy
-    name: render-check
+    name: 渲染校验
     action: template
     release: ${RELEASE}
     namespace: ${NAMESPACE}
@@ -90,13 +90,13 @@ steps:
     workspace: true
 
   - type: manual_approval
-    name: approve-prod
+    name: 生产审批
     prompt: "确认将 MCPGuard ${COMMIT_SHA_SHORT} 发布到 CCE ${NAMESPACE}？"
     timeout_secs: 1800
     when: '${DEPLOY} == "true"'
 
   - type: helm_deploy
-    name: migrate-plan
+    name: 迁移预检
     action: upgrade
     release: ${MIGRATION_RELEASE}
     namespace: ${NAMESPACE}
@@ -126,7 +126,7 @@ steps:
     workspace: true
 
   - type: helm_deploy
-    name: migrate-apply
+    name: 迁移应用
     action: upgrade
     release: ${MIGRATION_RELEASE}
     namespace: ${NAMESPACE}
@@ -156,7 +156,7 @@ steps:
     workspace: true
 
   - type: helm_deploy
-    name: release
+    name: 发布应用
     action: upgrade
     release: ${RELEASE}
     namespace: ${NAMESPACE}
@@ -186,7 +186,7 @@ steps:
     workspace: true
 
   - type: health_check
-    name: verify-gateway
+    name: 验证网关
     namespace: ${NAMESPACE}
     deployment: zhiqi
     http_url: http://zhiqi-console.${NAMESPACE}.svc:8080/readyz
@@ -197,7 +197,7 @@ steps:
     when: '${DEPLOY} == "true"'
 
   - type: health_check
-    name: verify-console
+    name: 验证控制台
     namespace: ${NAMESPACE}
     deployment: zhiqi-console
     http_url: http://zhiqi-console.${NAMESPACE}.svc:8080/readyz
@@ -208,5 +208,5 @@ steps:
     when: '${DEPLOY} == "true"'
 
   - type: print
-    name: done
+    name: 完成
     message: "MCPGuard 完成：${REGISTRY}/zhiqi:${IMAGE_TAG} deploy=${DEPLOY}"
