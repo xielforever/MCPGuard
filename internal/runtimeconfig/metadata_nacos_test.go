@@ -127,8 +127,13 @@ func TestNacosMetadataFailsWithoutLeakingSecrets(t *testing.T) {
 		},
 		{
 			name: "invalid host", login: `{"accessToken":"private-marker"}`,
-			config: `{"code":0,"data":{"content":"{\"host\":\"bad host\",\"port\":5432,\"database\":\"zhiqi\",\"username\":\"app\",\"password\":\"private-marker\"}"}}`,
-			want:   "Nacos metadata configuration requires host, database, username and password",
+			config: `{"code":0,"data":{"content":"{\"host\":\"bad host\",\"port\":5432,\"database\":\"zhiqi\",\"username\":\"app\"}"}}`,
+			want:   "Nacos metadata configuration requires host, database and username",
+		},
+		{
+			name: "missing password", login: `{"accessToken":"private-marker"}`,
+			config: `{"code":0,"data":{"content":"{\"host\":\"db\",\"port\":5432,\"database\":\"zhiqi\",\"username\":\"app\"}"}}`,
+			want:   "ZHIQI_METADATA_PASSWORD is required",
 		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {

@@ -49,6 +49,7 @@
 2. 切到 **YAML** 页签，粘贴 `mcpguard-cce-release.yaml` 内容并保存
 3. 推送 `main` 或手动触发，`DEPLOY=false` 只执行：检出 → 构建镜像 → `helm template` 渲染校验
 4. 需要发布时手动触发并传 `DEPLOY=true`：人工审批 → 迁移 `plan` → 迁移 `apply` → Helm `upgrade` → 网关/控制台健康检查
+5. 生产发布可额外传 `IMAGE_DIGEST=sha256:...` 固定镜像；留空时回退到 `IMAGE_TAG`
 
 ## 迁移与回退
 
