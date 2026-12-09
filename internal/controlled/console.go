@@ -321,7 +321,8 @@ func (c *Console) serveAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out["csrf"] = s.CSRF
-		out["notificationConfigured"] = c.Notifications.Configured()
+		out["notificationConfigured"] = c.Notifications.ConfiguredForOrg(ctx, p.OrgID)
+		out["legacyTelegramConfigured"] = c.Notifications.Configured()
 		if c.ConnectorRegistry != nil && out["admin"] == true {
 			list, err := c.ConnectorRegistry.ListAdmin(ctx, p)
 			if err != nil {
@@ -382,6 +383,9 @@ func (c *Console) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if c.handleUsersAPI(w, r.WithContext(ctx), p, cookie.Value, path) {
+		return
+	}
+	if c.handleNotificationChannelsAPI(w, r.WithContext(ctx), p, path) {
 		return
 	}
 	if path == "config" && r.Method == "PATCH" {
@@ -607,7 +611,7 @@ func (s *Service) Snapshot(ctx context.Context, p metadata.Principal) (map[strin
 			"rules":          `SELECT json_build_object('id',id,'toolName',tool_name,'effect',effect,'pattern',pattern,'enabled',enabled) FROM mcpguard.control_rules WHERE org_id=$1 ORDER BY id LIMIT 100`,
 			"grants":         `SELECT json_build_object('principalId',principal_id,'toolName',tool_name,'allowed',allowed) FROM mcpguard.tool_grants WHERE org_id=$1 ORDER BY principal_id,tool_name LIMIT 100`,
 			"reviewers":      `SELECT json_build_object('principalId',principal_id,'resource',resource_name,'allowed',allowed) FROM mcpguard.reviewer_grants WHERE org_id=$1 ORDER BY principal_id,resource_name LIMIT 100`,
-			"notifications":  `SELECT json_build_object('actionId',action_id,'state',state,'attempts',attempts,'nextAt',next_at) FROM mcpguard.notification_outbox WHERE org_id=$1 ORDER BY next_at DESC LIMIT 100`,
+			"notifications":  `SELECT json_build_object('actionId',action_id,'state',state,'attempts',attempts,'nextAt',next_at,'lastError',coalesce(last_error,'')) FROM mcpguard.notification_outbox WHERE org_id=$1 ORDER BY next_at DESC LIMIT 100`,
 		} {
 			rs, e := tx.Query(ctx, query, p.OrgID)
 			if e != nil {
@@ -634,6 +638,11 @@ func (s *Service) Snapshot(ctx context.Context, p metadata.Principal) (map[strin
 			}
 			out[key] = vals
 		}
+		channels, e := s.listNotificationChannelsTx(ctx, tx, p.OrgID)
+		if e != nil {
+			return nil, e
+		}
+		out["notificationChannels"] = channels
 	}
 	return out, nil
 }
