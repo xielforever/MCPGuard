@@ -802,18 +802,219 @@
     pattern = field(form.fields, '参数匹配表达式', 'text', {maxLength: 512}); parent.append(form.element);
   }
   function userChoices() { return snapshot.users.map(user => ({value: user.id, label: user.name + ' · ' + user.scopeId})); }
+  function showOneTimeSecrets(title, items) {
+    const list = el('div', null, 'secret-reveal-list');
+    for (const item of items) {
+      const row = el('div', null, 'secret-reveal-row');
+      const head = el('div', null, 'secret-reveal-head');
+      head.append(el('strong', item.label), button('复制', async () => {
+        await navigator.clipboard.writeText(String(item.value));
+        ui.toast('已复制' + item.label + '。');
+      }, {small: true, icon: 'copy'}));
+      row.append(head, el('code', item.value, 'mg-code secret-value'));
+      list.append(row);
+    }
+    return ui.confirm({
+      title,
+      content: list,
+      notice: '明文凭据仅在本次展示一次，关闭弹窗后无法再次查看，请立即复制并妥善保存。',
+      confirmLabel: '我已妥善保存',
+    });
+  }
   function renderIdentities(parent) {
     if (!snapshot.admin) { adminRequired(parent, '用户与权限管理'); return; }
     const revision = snapshot.revision;
-    parent.append(listPanel('现有身份', '身份的数据范围、业务权限和管理权限分别生效。', ['用户', '数据范围', '身份状态', '业务权限', '管理权限'], snapshot.users.map(user => [user.name, user.scopeId, boolBadge(user.enabled, '有效', '停用'), boolBadge(user.canRead), user.admin ? badge('管理员', 'info') : badge('普通身份', 'neutral')])));
-    const grid = el('div', null, 'management-grid');
-    let who, scope, enabled, canRead;
-    const identity = ui.form('调整现有身份', '更换用户后载入其真实配置。当前身份不可通过此表修改自身。', '保存身份', trigger => configure({kind: 'principal', principalId: who.value, scopeId: scope.value, enabled: enabled.checked, canRead: canRead.checked}, trigger, revision));
-    who = field(identity.fields, '用户', 'select', {choices: userChoices()});
-    scope = field(identity.fields, '数据范围', 'text', {required: true, maxLength: 64});
-    enabled = field(identity.fields, '身份有效', 'checkbox'); canRead = field(identity.fields, '业务权限有效', 'checkbox');
-    const fillIdentity = () => { const user = snapshot.users.find(item => item.id === who.value); if (!user) return; scope.value = user.scopeId; enabled.checked = user.enabled; canRead.checked = user.canRead; identity.submit.disabled = user.id === snapshot.principalId; };
-    who.addEventListener('change', fillIdentity); fillIdentity();
+    const section = panel('现有身份', '支持新建用户、编辑属性、轮换 MCP Token 及管理独立控制台登录账号。');
+    const drawer = el('div', null, 'connector-drawer');
+    drawer.hidden = true;
+    const closeUserDrawer = () => { drawer.hidden = true; drawer.replaceChildren(); };
+    const openUserDrawer = (title, bodyNode) => {
+      drawer.hidden = false;
+      const bar = el('div', null, 'connector-drawer-bar');
+      bar.append(el('strong', title), button('收起', closeUserDrawer, {small: true}));
+      drawer.replaceChildren(bar, bodyNode);
+      drawer.scrollIntoView({behavior: motion ? 'smooth' : 'auto', block: 'nearest'});
+    };
+
+    const openCreateDrawer = () => {
+      const expected = epoch;
+      const enabledGroups = (snapshot.groups || []).filter(g => g.enabled);
+      let nameIn, scopeIn, daysIn, canReadIn, adminIn, loginUserIn, loginPassIn, groupChecks = [];
+      const form = ui.form('新建用户', '创建后会自动签发一次性 MCP Bearer Token；可选同步开通独立控制台账号。', '创建用户', async () => {
+        const body = {
+          displayName: nameIn.value.trim(),
+          scopeId: scopeIn.value.trim(),
+          canRead: canReadIn.checked,
+          admin: adminIn.checked,
+          expiresInDays: Number(daysIn.value || 90),
+          groupIds: groupChecks.filter(c => c.checked).map(c => c.value),
+        };
+        if (loginUserIn.value.trim()) {
+          body.consoleUsername = loginUserIn.value.trim();
+          if (loginPassIn.value) body.consolePassword = loginPassIn.value;
+        }
+        const res = await api('api/users', {method: 'POST', headers: {'If-Match': '"' + revision + '"'}, body: JSON.stringify(body)}, expected);
+        closeUserDrawer();
+        await refresh();
+        const secrets = [{label: 'MCP Bearer Token', value: res.token}];
+        if (res.consolePassword) {
+          secrets.push({label: '控制台登录账号', value: res.consoleUsername});
+          secrets.push({label: '控制台初始密钥', value: res.consolePassword});
+        }
+        showMessage('已创建用户 ' + body.displayName + '。', 'success');
+        await showOneTimeSecrets('新用户凭据已签发', secrets);
+      });
+      nameIn = field(form.fields, '显示名称', 'text', {required: true, maxLength: 100});
+      scopeIn = field(form.fields, '数据范围（scopeId）', 'text', {required: true, maxLength: 32, value: 'demo_scope', hint: '小写字母开头，仅含小写字母、数字和下划线。'});
+      daysIn = field(form.fields, 'Token 有效期（天）', 'number', {required: true, min: 1, max: 3650, value: '90'});
+      canReadIn = field(form.fields, '允许业务调用（canRead）', 'checkbox', {checked: true});
+      adminIn = field(form.fields, '授予控制台管理员', 'checkbox');
+      loginUserIn = field(form.fields, '控制台登录用户名（可选）', 'text', {maxLength: 64, hint: '留空则不开通控制台登录；仅含字母、数字及 ._@-。'});
+      loginPassIn = field(form.fields, '控制台初始密钥（可选，至少 12 位）', 'password', {maxLength: 128, hint: '留空将由服务端自动生成高强度随机密钥。'});
+      if (enabledGroups.length > 0) {
+        const gBox = el('fieldset', null, 'connector-audience');
+        gBox.append(el('legend', '初始加入用户组（可选）'));
+        const gList = el('div', null, 'connector-users');
+        gBox.append(gList);
+        groupChecks = enabledGroups.map(g => {
+          const inp = field(gList, g.name, 'checkbox');
+          inp.value = g.id;
+          return inp;
+        });
+        form.fields.append(gBox);
+      }
+      openUserDrawer('新建用户', form.element);
+    };
+
+    const openEditDrawer = user => {
+      const expected = epoch;
+      const isSelf = user.id === snapshot.principalId;
+      let nameIn, scopeIn, daysIn, enabledIn, canReadIn, adminIn;
+      const form = ui.form('编辑用户 · ' + user.name, isSelf ? '当前身份不可停用自身或移除自身管理员权限。' : '停用后将立即吊销该用户的 MCP 调用与控制台会话。', '保存修改', async () => {
+        const body = {
+          displayName: nameIn.value.trim(),
+          scopeId: scopeIn.value.trim(),
+          enabled: enabledIn.checked,
+          canRead: canReadIn.checked,
+          admin: adminIn.checked,
+        };
+        if (daysIn.value && Number(daysIn.value) > 0) body.expiresInDays = Number(daysIn.value);
+        await api('api/users/' + encodeURIComponent(user.id), {method: 'PATCH', headers: {'If-Match': '"' + revision + '"'}, body: JSON.stringify(body)}, expected);
+        closeUserDrawer();
+        await refresh();
+        showMessage('已保存用户 ' + body.displayName + ' 的配置。', 'success');
+      });
+      nameIn = field(form.fields, '显示名称', 'text', {required: true, maxLength: 100, value: user.name});
+      scopeIn = field(form.fields, '数据范围（scopeId）', 'text', {required: true, maxLength: 32, value: user.scopeId});
+      daysIn = field(form.fields, '顺延有效期（天，留空不修改）', 'number', {min: 1, max: 3650});
+      enabledIn = field(form.fields, '身份有效', 'checkbox', {checked: user.enabled, disabled: isSelf});
+      canReadIn = field(form.fields, '业务权限有效', 'checkbox', {checked: user.canRead});
+      adminIn = field(form.fields, '控制台管理员', 'checkbox', {checked: user.admin, disabled: isSelf});
+      openUserDrawer('编辑用户 · ' + user.name, form.element);
+    };
+
+    const rotateToken = async (user, trigger) => {
+      const ok = await ui.confirm({
+        title: '确认轮换 MCP Token',
+        details: [['目标用户', user.name], ['数据范围', user.scopeId]],
+        notice: '轮换后旧 Token 将立即失效，使用旧 Token 的客户端需更新为新 Token。',
+        confirmLabel: '确认轮换',
+        danger: true,
+        trigger,
+      });
+      if (!ok) return;
+      const res = await api('api/users/' + encodeURIComponent(user.id) + '/rotate-token', {
+        method: 'POST', headers: {'If-Match': '"' + revision + '"'}, body: JSON.stringify({expiresInDays: 90}),
+      }, epoch);
+      await refresh();
+      showMessage('已为 ' + user.name + ' 签发新 MCP Token。', 'success');
+      await showOneTimeSecrets('MCP Token 已轮换', [{label: '新 MCP Bearer Token', value: res.token}]);
+    };
+
+    const openConsoleLoginDrawer = user => {
+      const expected = epoch;
+      const isSelf = user.id === snapshot.principalId;
+      let enableIn, usernameIn, passwordIn;
+      const form = ui.form('控制台账号 · ' + user.name, '独立浏览器登录账号与 MCP Bearer Token 隔离；重置后将清除该用户的其他控制台会话。', '保存控制台账号', async () => {
+        const body = {enabled: enableIn.checked};
+        if (enableIn.checked) {
+          body.username = usernameIn.value.trim();
+          if (passwordIn.value) body.password = passwordIn.value;
+        }
+        const res = await api('api/users/' + encodeURIComponent(user.id) + '/console-login', {
+          method: 'POST', headers: {'If-Match': '"' + revision + '"'}, body: JSON.stringify(body),
+        }, expected);
+        closeUserDrawer();
+        await refresh();
+        if (res.enabled && res.consolePassword) {
+          showMessage('已更新 ' + user.name + ' 的控制台登录凭据。', 'success');
+          await showOneTimeSecrets('控制台登录凭据已更新', [
+            {label: '控制台登录用户名', value: res.consoleUsername},
+            {label: '新控制台登录密钥', value: res.consolePassword},
+          ]);
+        } else {
+          showMessage('已禁用 ' + user.name + ' 的控制台登录。', 'success');
+        }
+      });
+      enableIn = field(form.fields, '开通独立控制台登录', 'checkbox', {checked: user.hasConsoleLogin || true, disabled: isSelf});
+      usernameIn = field(form.fields, '控制台登录用户名', 'text', {maxLength: 64, value: user.consoleUsername || ''});
+      passwordIn = field(form.fields, '新登录密钥（留空自动生成随机密钥）', 'password', {maxLength: 128});
+      const syncFields = () => {
+        usernameIn.required = enableIn.checked;
+        usernameIn.parentElement.hidden = !enableIn.checked;
+        passwordIn.parentElement.hidden = !enableIn.checked;
+      };
+      enableIn.addEventListener('change', syncFields); syncFields();
+      openUserDrawer('控制台账号 · ' + user.name, form.element);
+    };
+
+    const toggleUser = async (user, trigger) => {
+      const next = !user.enabled;
+      const ok = await ui.confirm({
+        title: next ? '确认重新启用用户' : '确认停用用户',
+        details: [['目标用户', user.name], ['目标状态', next ? '有效' : '停用']],
+        notice: next ? '启用后该用户可恢复 MCP 调用与登录。' : '停用后该用户的 MCP Token 与控制台会话将立即失效。',
+        confirmLabel: next ? '确认启用' : '确认停用',
+        danger: !next,
+        trigger,
+      });
+      if (!ok) return;
+      await api('api/users/' + encodeURIComponent(user.id), {
+        method: 'PATCH',
+        headers: {'If-Match': '"' + revision + '"'},
+        body: JSON.stringify({displayName: user.name, scopeId: user.scopeId, enabled: next, canRead: user.canRead, admin: user.admin}),
+      }, epoch);
+      await refresh();
+      showMessage((next ? '已启用用户 ' : '已停用用户 ') + user.name + '。', 'success');
+    };
+
+    const toolbar = el('div', null, 'section-toolbar');
+    toolbar.append(button('新建用户', openCreateDrawer, {variant: 'primary', small: true}));
+    section.append(toolbar);
+
+    section.append(table(['用户', '数据范围', '身份状态', '业务权限', '管理权限', '有效期', '控制台账号', '操作'], snapshot.users.map(user => {
+      const isSelf = user.id === snapshot.principalId;
+      const actions = el('div', null, 'table-actions');
+      actions.append(
+        button('编辑', () => openEditDrawer(user), {small: true}),
+        button('轮换 Token', trigger => rotateToken(user, trigger), {small: true}),
+        button('控制台账号', () => openConsoleLoginDrawer(user), {small: true}),
+        button(user.enabled ? '停用' : '启用', trigger => toggleUser(user, trigger), {small: true, variant: user.enabled ? 'danger' : 'primary', disabled: isSelf}),
+      );
+      return [
+        user.name,
+        user.scopeId,
+        boolBadge(user.enabled, '有效', '停用'),
+        boolBadge(user.canRead),
+        user.admin ? badge('管理员', 'info') : badge('普通身份', 'neutral'),
+        user.expiresAt ? ui.date(user.expiresAt) : '—',
+        user.hasConsoleLogin ? badge(user.consoleUsername || '已开通', 'success') : badge('未开通', 'neutral'),
+        actions,
+      ];
+    }), {label: '现有身份，可横向滚动'}));
+    section.append(drawer);
+    parent.append(section);
+
     let user, kind, tool, resource, allowed;
     const grants = ui.form('工具及审批授权', '切换目标时显示其当前直接授权。用户组授权在下方分别管理。', '保存授权', trigger => configure(kind.value === 'grant' ? {kind: 'grant', principalId: user.value, toolName: tool.value, allowed: allowed.checked} : kind.value === 'reviewer' ? {kind: 'reviewer', principalId: user.value, resource: resource.value, allowed: allowed.checked} : {kind: 'member', principalId: user.value, admin: allowed.checked}, trigger, revision));
     user = field(grants.fields, '用户', 'select', {choices: userChoices()});
@@ -825,7 +1026,7 @@
       grants.submit.disabled = kind.value === 'member' && user.value === snapshot.principalId;
     };
     for (const input of [user, kind, tool, resource]) input.addEventListener('change', fillGrant); fillGrant();
-    grid.append(identity.element, grants.element); parent.append(grid);
+    parent.append(grants.element);
     parent.append(listPanel('现有工具授权', '直接授予用户的业务工具权限。', ['用户', '工具', '授权'], snapshot.grants.map(grant => [identityName(grant.principalId), grant.toolName, boolBadge(grant.allowed)])),
       listPanel('现有审批授权', '直接授予用户的资源审批资格，仍禁止审批本人申请。', ['用户', '资源', '授权'], snapshot.reviewers.map(grant => [identityName(grant.principalId), grant.resource, boolBadge(grant.allowed)])));
     renderGroups(parent, revision);
@@ -877,6 +1078,20 @@
     const notification = panel('Telegram 通知', '审批操作可独立于通知送达进行。');
     notification.append(boolBadge(snapshot.notificationConfigured, '已配置', '待配置 Bot 和接收目标'), notice('通知只包含安全摘要和控制台入口，不发送业务参数、登录凭据或审批验证码。', 'neutral'));
     grid.append(identity, notification); parent.append(grid);
+    if (snapshot.hasDbConsoleLogin) {
+      let curPass, newPass, confirmPass;
+      const pwdForm = ui.form('修改控制台登录密钥', '仅对数据库托管的独立控制台账号生效；修改后将清除其他浏览器会话。', '更新登录密钥', async () => {
+        if (newPass.value.length < 12) throw new PublicError('新登录密钥长度至少为 12 位。', 400);
+        if (newPass.value !== confirmPass.value) throw new PublicError('两次输入的新登录密钥不一致。', 400);
+        await api('api/me/password', {method: 'POST', body: JSON.stringify({currentPassword: curPass.value, newPassword: newPass.value})}, epoch);
+        curPass.value = ''; newPass.value = ''; confirmPass.value = '';
+        showMessage('控制台登录密钥已更新。', 'success');
+      });
+      curPass = field(pwdForm.fields, '当前登录密钥', 'password', {required: true, maxLength: 128});
+      newPass = field(pwdForm.fields, '新登录密钥（至少 12 位）', 'password', {required: true, maxLength: 128});
+      confirmPass = field(pwdForm.fields, '确认新登录密钥', 'password', {required: true, maxLength: 128});
+      parent.append(pwdForm.element);
+    }
     if (snapshot.admin) parent.append(listPanel('通知投递', '以下是当前管理视图中的真实投递记录。', ['操作 ID', '投递状态', '尝试次数', '下次尝试'], (snapshot.notifications || []).map(item => [ui.copyID(item.actionId), badge(({PENDING: '待投递', SENDING: '投递中', SENT: '已送达', FAILED: '投递失败', SUPERSEDED: '已被后续状态替代'})[item.state] || '状态待核对', item.state === 'SENT' ? 'success' : 'warning'), item.attempts, item.nextAt ? ui.date(item.nextAt) : '—'])));
     else parent.append(notice('通知投递明细需要管理员权限。当前身份仅能查看接入配置状态。', 'neutral'));
   }
