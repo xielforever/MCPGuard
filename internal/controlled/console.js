@@ -46,7 +46,7 @@
   let detailSeq = 0, stateSeq = 0, pending = null, queueSearch = '';
   let audit = {after: '0', rows: [], loaded: false, ended: false, busy: false};
   let motion = true;
-  let seenPendingIds = new Set(), pollTimer = null;
+  let seenPendingIds = new Set(), seenPendingWriteIds = new Set(), pendingWriteCount = 0, pollTimer = null;
   const channelKindLabels = {feishu: '飞书', wecom: '企业微信', dingtalk: '钉钉', telegram: 'Telegram', webhook: 'Webhook'};
   const channelTestStates = {NOT_TESTED: ['未测试', 'neutral'], PASSED: ['通过', 'success'], FAILED: ['失败', 'danger']};
 
@@ -64,7 +64,7 @@
     epoch++; stateSeq++; detailSeq++;
     snapshot = null; csrf = ''; detail = null; pending = null; selectedID = ''; providerDescriptors = null; page = 0; queueSearch = '';
     audit = {after: '0', rows: [], loaded: false, ended: false, busy: false};
-    seenPendingIds = new Set();
+    seenPendingIds = new Set(); seenPendingWriteIds = new Set(); pendingWriteCount = 0;
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     ui.closeDialog(); $('confirmDialog').replaceChildren();
     $('content').replaceChildren(); $('summary').replaceChildren(); $('nav').replaceChildren();
@@ -142,8 +142,26 @@
     $('identity').title = '身份 ' + next.principalId;
     $('version').textContent = '配置版本 ' + next.revision;
     seenPendingIds = new Set((next.actions || []).filter(a => a.state === 'PENDING_APPROVAL').map(a => a.actionId));
+    pollPendingWrites(expected, false).catch(() => {});
     ensureApprovalPoll();
     renderSummary(); return next;
+  }
+  async function pollPendingWrites(expected, notifyNew) {
+    try {
+      const data = await api('api/v2/self-service/write-requests', {}, expected);
+      if (epoch !== expected || !snapshot) return;
+      const deferred = (data.writeRequests || []).filter(r => r.state === 'DEFERRED');
+      const added = notifyNew ? deferred.filter(r => !seenPendingWriteIds.has(r.requestId)) : [];
+      seenPendingWriteIds = new Set(deferred.map(r => r.requestId));
+      pendingWriteCount = deferred.length;
+      renderNav();
+      if (added.length > 0) {
+        const msg = '有 ' + added.length + ' 笔新的自助高危写操作待审批，请前往「自助访问」处理。';
+        showMessage(msg, 'warning');
+        ui.toast(msg);
+        if (pages[page].render === renderSelfService) renderPage();
+      }
+    } catch (e) {}
   }
   function renderSummary() {
     if (!snapshot) return;
@@ -179,6 +197,7 @@
           ui.toast(msg);
           if (page === 0 && !selectedID) renderPage();
         }
+        await pollPendingWrites(expected, true);
       } catch (e) {}
     }, 30000);
   }
@@ -192,6 +211,11 @@
         const countEl = el('em', pendingCount > 99 ? '99+' : String(pendingCount), 'nav-badge');
         countEl.setAttribute('aria-label', pendingCount + ' 笔待审批');
         item.append(countEl);
+      }
+      if (index === 1 && pendingWriteCount > 0) {
+        const writeEl = el('em', pendingWriteCount > 99 ? '99+' : String(pendingWriteCount), 'nav-badge');
+        writeEl.setAttribute('aria-label', pendingWriteCount + ' 笔自助高危写待审批');
+        item.append(writeEl);
       }
       item.addEventListener('click', () => navigate(index)); return item;
     }));
@@ -950,33 +974,33 @@
       openUserDrawer('编辑用户 · ' + user.name, form.element);
     };
 
-    const rotateToken = async (user, trigger) => {
-      const ok = await ui.confirm({
-        title: '确认轮换 MCP Token',
-        details: [['目标用户', user.name], ['数据范围', user.scopeId]],
-        notice: '轮换后旧 Token 将立即失效，使用旧 Token 的客户端需更新为新 Token。',
-        confirmLabel: '确认轮换',
-        danger: true,
-        trigger,
+    const openRotateTokenDrawer = user => {
+      const expected = epoch;
+      let daysIn;
+      const form = ui.form('轮换 MCP Token · ' + user.name, '轮换后旧 Token 将立即失效，使用旧 Token 的客户端需更新为新 Token。', '确认轮换并签发', async () => {
+        const days = Number(daysIn.value) || 90;
+        const res = await api('api/users/' + encodeURIComponent(user.id) + '/rotate-token', {
+          method: 'POST', headers: {'If-Match': '"' + revision + '"'}, body: JSON.stringify({expiresInDays: days}),
+        }, expected);
+        closeUserDrawer();
+        await refresh();
+        showMessage('已为 ' + user.name + ' 签发新 MCP Token（有效期 ' + days + ' 天）。', 'success');
+        await showOneTimeSecrets('MCP Token 已轮换', [{label: '新 MCP Bearer Token', value: res.token}]);
       });
-      if (!ok) return;
-      const res = await api('api/users/' + encodeURIComponent(user.id) + '/rotate-token', {
-        method: 'POST', headers: {'If-Match': '"' + revision + '"'}, body: JSON.stringify({expiresInDays: 90}),
-      }, epoch);
-      await refresh();
-      showMessage('已为 ' + user.name + ' 签发新 MCP Token。', 'success');
-      await showOneTimeSecrets('MCP Token 已轮换', [{label: '新 MCP Bearer Token', value: res.token}]);
+      daysIn = field(form.fields, '新 Token 有效期（天）', 'number', {required: true, min: 1, max: 3650, value: 90});
+      openUserDrawer('轮换 MCP Token · ' + user.name, form.element);
     };
 
     const openConsoleLoginDrawer = user => {
       const expected = epoch;
       const isSelf = user.id === snapshot.principalId;
-      let enableIn, usernameIn, passwordIn;
-      const form = ui.form('控制台账号 · ' + user.name, '独立浏览器登录账号与 MCP Bearer Token 隔离；重置后将清除该用户的其他控制台会话。', '保存控制台账号', async () => {
+      let enableIn, usernameIn, passwordIn, resetPassIn;
+      const form = ui.form('控制台账号 · ' + user.name, '独立浏览器登录账号与 MCP Bearer Token 隔离；修改后将清除该用户的其他控制台会话。', '保存控制台账号', async () => {
         const body = {enabled: enableIn.checked};
         if (enableIn.checked) {
           body.username = usernameIn.value.trim();
           if (passwordIn.value) body.password = passwordIn.value;
+          else if (resetPassIn.checked) body.resetPassword = true;
         }
         const res = await api('api/users/' + encodeURIComponent(user.id) + '/console-login', {
           method: 'POST', headers: {'If-Match': '"' + revision + '"'}, body: JSON.stringify(body),
@@ -989,17 +1013,22 @@
             {label: '控制台登录用户名', value: res.consoleUsername},
             {label: '新控制台登录密钥', value: res.consolePassword},
           ]);
+        } else if (res.enabled) {
+          showMessage('已更新 ' + user.name + ' 的控制台登录用户名（原密钥保持不变）。', 'success');
         } else {
           showMessage('已禁用 ' + user.name + ' 的控制台登录。', 'success');
         }
       });
-      enableIn = field(form.fields, '开通独立控制台登录', 'checkbox', {checked: user.hasConsoleLogin || true, disabled: isSelf});
+      enableIn = field(form.fields, '开通独立控制台登录', 'checkbox', {checked: Boolean(user.hasConsoleLogin), disabled: isSelf});
       usernameIn = field(form.fields, '控制台登录用户名', 'text', {maxLength: 64, value: user.consoleUsername || ''});
-      passwordIn = field(form.fields, '新登录密钥（留空自动生成随机密钥）', 'password', {maxLength: 128});
+      passwordIn = field(form.fields, user.hasConsoleLogin ? '新登录密钥（留空保留原密钥）' : '初始登录密钥（留空自动生成随机密钥）', 'password', {maxLength: 128});
+      resetPassIn = field(form.fields, '自动重置并生成新随机密钥', 'checkbox', {checked: false});
       const syncFields = () => {
         usernameIn.required = enableIn.checked;
         usernameIn.parentElement.hidden = !enableIn.checked;
         passwordIn.parentElement.hidden = !enableIn.checked;
+        resetPassIn.parentElement.hidden = !(enableIn.checked && user.hasConsoleLogin);
+        if (!enableIn.checked) resetPassIn.checked = false;
       };
       enableIn.addEventListener('change', syncFields); syncFields();
       openUserDrawer('控制台账号 · ' + user.name, form.element);
@@ -1032,16 +1061,17 @@
     section.append(table(['用户', '数据范围', '身份状态', '业务权限', '管理权限', '有效期', '控制台账号', '操作'], snapshot.users.map(user => {
       const isSelf = user.id === snapshot.principalId;
       const actions = el('div', null, 'table-actions');
+      const isExpired = Boolean(user.expiresAt && new Date(user.expiresAt).getTime() <= Date.now());
       actions.append(
         button('编辑', () => openEditDrawer(user), {small: true}),
-        button('轮换 Token', trigger => rotateToken(user, trigger), {small: true}),
+        button('轮换 Token', () => openRotateTokenDrawer(user), {small: true}),
         button('控制台账号', () => openConsoleLoginDrawer(user), {small: true}),
         button(user.enabled ? '停用' : '启用', trigger => toggleUser(user, trigger), {small: true, variant: user.enabled ? 'danger' : 'primary', disabled: isSelf}),
       );
       return [
         user.name,
         user.scopeId,
-        boolBadge(user.enabled, '有效', '停用'),
+        !user.enabled ? badge('停用', 'neutral') : isExpired ? badge('已过期', 'warning') : badge('有效', 'success'),
         boolBadge(user.canRead),
         user.admin ? badge('管理员', 'info') : badge('普通身份', 'neutral'),
         user.expiresAt ? ui.date(user.expiresAt) : '—',
@@ -1137,7 +1167,7 @@
       const openChannelForm = existing => {
         const editing = Boolean(existing);
         const expected = epoch;
-        let nameIn, kindIn, enabledIn, urlIn, secretIn, botTokenIn, chatIdIn;
+        let nameIn, kindIn, enabledIn, urlIn, secretIn, clearSecretIn, botTokenIn, chatIdIn;
         const form = ui.form(editing ? ('编辑通知渠道 · ' + existing.name) : '新增通知渠道',
           editing ? 'Webhook URL、Bot Token 与加签密钥留空则保留现有加密配置。' : '仅允许 HTTPS 出站地址，自动拦截内网与元数据地址。',
           editing ? '保存渠道配置' : '创建通知渠道',
@@ -1150,7 +1180,10 @@
               if (chatIdIn.value.trim()) payload.chatId = chatIdIn.value.trim();
             } else {
               if (urlIn.value.trim()) payload.webhookUrl = urlIn.value.trim();
-              if (kind !== 'wecom' && secretIn.value) payload.secret = secretIn.value;
+              if (kind !== 'wecom') {
+                if (clearSecretIn && clearSecretIn.checked) payload.clearSecret = true;
+                else if (secretIn.value) payload.secret = secretIn.value;
+              }
             }
             if (editing) {
               await api('api/notification-channels/' + encodeURIComponent(existing.id), {method: 'PATCH', body: JSON.stringify(payload)}, expected);
@@ -1173,6 +1206,9 @@
         }
         urlIn = field(form.fields, 'Webhook URL（HTTPS）', 'url', {maxLength: 2048, placeholder: editing ? '留空则保留原地址' : 'https://...'});
         secretIn = field(form.fields, '加签 / HMAC 密钥（可选）', 'password', {maxLength: 512, placeholder: editing ? (existing.hasSecret ? '已配置，留空保持不变' : '可选，留空不加签') : '可选'});
+        if (editing && existing.hasSecret && (existing.kind === 'feishu' || existing.kind === 'dingtalk' || existing.kind === 'webhook')) {
+          clearSecretIn = field(form.fields, '清除已有加签密钥', 'checkbox', {checked: false});
+        }
         botTokenIn = field(form.fields, 'Telegram Bot Token', 'password', {maxLength: 256, placeholder: editing ? '留空则保留原 Token' : '123456:ABC-DEF...'});
         chatIdIn = field(form.fields, 'Telegram Chat ID', 'text', {maxLength: 128, placeholder: editing ? '留空则保留原 Chat ID' : '-1001234567890'});
         enabledIn = field(form.fields, '启用该通知渠道', 'checkbox', {checked: editing ? existing.enabled : true});
@@ -1231,10 +1267,18 @@
       const toolbar = el('div', null, 'section-toolbar');
       toolbar.append(button('新增渠道', () => openChannelForm(null), {variant: 'primary', small: true}));
       chPanel.append(toolbar);
-      chPanel.append(table(['渠道名称', '类型', '目标摘要', '状态', '最近测试', '操作'], dbChannels.map(ch => {
+      chPanel.append(table(['渠道名称', '类型', '目标摘要', '状态', '最近测试', '最近测试时间', '操作'], dbChannels.map(ch => {
         const [tLabel, tTone] = channelTestStates[ch.lastTestStatus] || ['未测试', 'neutral'];
+        const testCell = el('div', null, 'channel-test-cell');
         const testBadge = badge(tLabel, tTone);
         if (ch.lastTestError) testBadge.title = ch.lastTestError;
+        testCell.append(testBadge);
+        if (ch.lastTestStatus === 'FAILED' && ch.lastTestError) {
+          const shortErr = ch.lastTestError.length > 80 ? ch.lastTestError.slice(0, 80) + '…' : ch.lastTestError;
+          const errNote = el('small', shortErr, 'channel-test-error');
+          errNote.title = ch.lastTestError;
+          testCell.append(errNote);
+        }
         const actions = el('div', null, 'table-actions');
         actions.append(
           button('测试发送', trigger => testChannel(ch, trigger), {small: true}),
@@ -1247,7 +1291,8 @@
           badge(channelKindLabels[ch.kind] || ch.kind, 'info'),
           el('span', ch.targetHint || '—', 'mg-code'),
           boolBadge(ch.enabled, '启用', '停用'),
-          testBadge,
+          testCell,
+          ch.lastTestedAt ? ui.date(ch.lastTestedAt) : '—',
           actions
         ];
       }), {empty: '尚未配置通知渠道，点击右上角「新增渠道」接入飞书、企微、钉钉、Telegram 或 Webhook。', label: '审批通知渠道列表，可横向滚动'}));
@@ -1326,6 +1371,8 @@
     try {
       await api('api/v2/self-service/write-requests/' + encodeURIComponent(id) + '/decisions', {method: 'POST', body: JSON.stringify({approve, reason: ''})});
       showMessage(approve ? '已记录批准决定（派发仍需申请人 resume）。' : '已记录拒绝决定。', 'success');
+      await pollPendingWrites(epoch, false);
+      if (pages[page].render === renderSelfService) renderPage();
     } catch (error) {
       showMessage(error.publicMessage || '决定未能记录。', 'danger');
     } finally { if (trigger) trigger.disabled = false; }
@@ -1336,7 +1383,13 @@
     try { ({resources} = await api('api/v2/self-service/resources')); } catch (error) { parent.append(notice(error.publicMessage || '读取资源失败。', 'danger')); return; }
     try { ({credentials} = await api('api/v2/self-service/credentials')); } catch (error) {}
     try { ({revocations} = await api('api/v2/self-service/revocations')); } catch (error) {}
-    try { ({writeRequests: writes} = await api('api/v2/self-service/write-requests')); } catch (error) {}
+    try {
+      ({writeRequests: writes} = await api('api/v2/self-service/write-requests'));
+      const deferred = (writes || []).filter(r => r.state === 'DEFERRED');
+      seenPendingWriteIds = new Set(deferred.map(r => r.requestId));
+      pendingWriteCount = deferred.length;
+      renderNav();
+    } catch (error) {}
     parent.append(listPanel('资源与用量', '计数为当前真实状态；停用资源不影响历史记录。', ['资源', '类型', '状态', '套餐', '绑定', '授予', '凭据', '待批写'], resources.map(row => [row.resourceId, row.kind, boolBadge(row.enabled, '启用', '停用'), String(row.profiles), String(row.bindings), String(row.activeGrants), String(row.activeCredentials), String(row.pendingWrites)])));
     parent.append(listPanel('凭据', '只显示状态与到期；不含包内容或原生秘密。', ['凭据', '主体', '资源', '状态', '到期'], credentials.map(row => [ui.shortID(row.credentialId), ui.shortID(row.subjectId), ui.shortID(row.resourceId), stateBadge(row.state), row.expiresAt])));
     const writePreview = plan => {
