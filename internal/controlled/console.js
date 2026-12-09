@@ -46,6 +46,9 @@
   let detailSeq = 0, stateSeq = 0, pending = null, queueSearch = '';
   let audit = {after: '0', rows: [], loaded: false, ended: false, busy: false};
   let motion = true;
+  let seenPendingIds = new Set(), pollTimer = null;
+  const channelKindLabels = {feishu: '飞书', wecom: '企业微信', dingtalk: '钉钉', telegram: 'Telegram', webhook: 'Webhook'};
+  const channelTestStates = {NOT_TESTED: ['未测试', 'neutral'], PASSED: ['通过', 'success'], FAILED: ['失败', 'danger']};
 
   class PublicError extends Error {
     constructor(message, status = 0) { super(message); this.publicMessage = message; this.status = status; }
@@ -61,6 +64,8 @@
     epoch++; stateSeq++; detailSeq++;
     snapshot = null; csrf = ''; detail = null; pending = null; selectedID = ''; providerDescriptors = null; page = 0; queueSearch = '';
     audit = {after: '0', rows: [], loaded: false, ended: false, busy: false};
+    seenPendingIds = new Set();
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     ui.closeDialog(); $('confirmDialog').replaceChildren();
     $('content').replaceChildren(); $('summary').replaceChildren(); $('nav').replaceChildren();
     $('recoveryControls').replaceChildren(); $('recoveryControls').hidden = true;
@@ -136,6 +141,8 @@
     $('identity').textContent = (next.admin ? '管理员' : '当前身份') + ' · ' + identityName(next.principalId) + ' · ' + next.scopeId;
     $('identity').title = '身份 ' + next.principalId;
     $('version').textContent = '配置版本 ' + next.revision;
+    seenPendingIds = new Set((next.actions || []).filter(a => a.state === 'PENDING_APPROVAL').map(a => a.actionId));
+    ensureApprovalPoll();
     renderSummary(); return next;
   }
   function renderSummary() {
@@ -152,11 +159,41 @@
     }
     $('summary').replaceChildren(...counts.map(([label, value]) => { const item = el('div', null, 'summary-item'); item.append(el('span', label), el('strong', value)); return item; }));
   }
+  function ensureApprovalPoll() {
+    if (pollTimer) return;
+    pollTimer = setInterval(async () => {
+      if (!snapshot || document.hidden || pending) return;
+      const expected = epoch;
+      try {
+        const next = await api('api/state', {}, expected);
+        if (epoch !== expected || !snapshot || snapshot.principalId !== next.principalId) return;
+        const currentPending = (next.actions || []).filter(a => a.state === 'PENDING_APPROVAL');
+        const added = currentPending.filter(a => !seenPendingIds.has(a.actionId));
+        snapshot = next; csrf = next.csrf;
+        seenPendingIds = new Set(currentPending.map(a => a.actionId));
+        renderSummary();
+        renderNav();
+        if (added.length > 0) {
+          const msg = '有 ' + added.length + ' 笔新的高危操作待审批，请前往「操作与审批」处理。';
+          showMessage(msg, 'warning');
+          ui.toast(msg);
+          if (page === 0 && !selectedID) renderPage();
+        }
+      } catch (e) {}
+    }, 30000);
+  }
   function renderNav() {
+    const pendingCount = snapshot ? (snapshot.actions || []).filter(action => action.state === 'PENDING_APPROVAL').length : 0;
     $('nav').replaceChildren(...pages.map(({label, glyph}, index) => {
       const item = el('button', null, 'nav-item'); item.type = 'button'; item.setAttribute('aria-label', label);
       if (index === page) item.setAttribute('aria-current', 'page');
-      item.append(ui.icon(glyph), el('span', label)); item.addEventListener('click', () => navigate(index)); return item;
+      item.append(ui.icon(glyph), el('span', label));
+      if (index === 0 && pendingCount > 0) {
+        const countEl = el('em', pendingCount > 99 ? '99+' : String(pendingCount), 'nav-badge');
+        countEl.setAttribute('aria-label', pendingCount + ' 笔待审批');
+        item.append(countEl);
+      }
+      item.addEventListener('click', () => navigate(index)); return item;
     }));
   }
   function renderPage() {
@@ -1075,9 +1112,149 @@
     const grid = el('div', null, 'settings-grid');
     const identity = panel('身份接入', '浏览器会话独立于 coding 客户端的 MCP 身份。');
     identity.append(keyValues([['当前模式', '本机身份'], ['企业 SSO', snapshot.sso === 'PENDING_PROVIDER_SELECTION' ? badge('待选择身份源', 'neutral') : badge('状态待核对', 'warning')], ['身份 ID', ui.copyID(snapshot.principalId)], ['数据范围', snapshot.scopeId]]));
-    const notification = panel('Telegram 通知', '审批操作可独立于通知送达进行。');
-    notification.append(boolBadge(snapshot.notificationConfigured, '已配置', '待配置 Bot 和接收目标'), notice('通知只包含安全摘要和控制台入口，不发送业务参数、登录凭据或审批验证码。', 'neutral'));
+    const dbChannels = Array.isArray(snapshot.notificationChannels) ? snapshot.notificationChannels : [];
+    const enabledDbCount = dbChannels.filter(ch => ch.enabled).length;
+    const totalEnabled = enabledDbCount + (snapshot.legacyTelegramConfigured ? 1 : 0);
+    const notification = panel('高危审批通知渠道', '支持飞书、企业微信、钉钉、Telegram 与自定义 Webhook；审批操作可独立于通知送达进行。');
+    notification.append(
+      boolBadge(snapshot.notificationConfigured, snapshot.admin ? ('已启用 ' + totalEnabled + ' 个渠道') : '已配置', '尚未启用通知渠道'),
+      notice('通知只包含安全摘要和控制台入口，不发送业务参数、登录凭据或审批验证码。', 'neutral')
+    );
     grid.append(identity, notification); parent.append(grid);
+
+    if (snapshot.admin) {
+      const chPanel = panel('审批通知渠道管理', '渠道密钥使用 Vault 加密落库，保存后不再回显明文；可随时发起连通性测试。');
+      const chDrawer = el('div'); chDrawer.hidden = true; chDrawer.setAttribute('aria-live', 'polite');
+      const closeChannelDrawer = () => { chDrawer.hidden = true; chDrawer.replaceChildren(); };
+      const openChannelDrawer = (title, bodyNode) => {
+        chDrawer.hidden = false;
+        const bar = el('div', null, 'connector-drawer-bar');
+        bar.append(el('strong', title), button('收起', closeChannelDrawer, {small: true}));
+        chDrawer.replaceChildren(bar, bodyNode);
+        chDrawer.scrollIntoView({behavior: motion ? 'smooth' : 'auto', block: 'nearest'});
+      };
+
+      const openChannelForm = existing => {
+        const editing = Boolean(existing);
+        const expected = epoch;
+        let nameIn, kindIn, enabledIn, urlIn, secretIn, botTokenIn, chatIdIn;
+        const form = ui.form(editing ? ('编辑通知渠道 · ' + existing.name) : '新增通知渠道',
+          editing ? 'Webhook URL、Bot Token 与加签密钥留空则保留现有加密配置。' : '仅允许 HTTPS 出站地址，自动拦截内网与元数据地址。',
+          editing ? '保存渠道配置' : '创建通知渠道',
+          async () => {
+            const kind = editing ? existing.kind : kindIn.value;
+            const payload = {name: nameIn.value.trim(), enabled: enabledIn.checked};
+            if (!editing) payload.kind = kind;
+            if (kind === 'telegram') {
+              if (botTokenIn.value.trim()) payload.botToken = botTokenIn.value.trim();
+              if (chatIdIn.value.trim()) payload.chatId = chatIdIn.value.trim();
+            } else {
+              if (urlIn.value.trim()) payload.webhookUrl = urlIn.value.trim();
+              if (kind !== 'wecom' && secretIn.value) payload.secret = secretIn.value;
+            }
+            if (editing) {
+              await api('api/notification-channels/' + encodeURIComponent(existing.id), {method: 'PATCH', body: JSON.stringify(payload)}, expected);
+            } else {
+              await api('api/notification-channels', {method: 'POST', body: JSON.stringify(payload)}, expected);
+            }
+            closeChannelDrawer();
+            await refresh();
+            showMessage((editing ? '已更新通知渠道 ' : '已创建通知渠道 ') + payload.name + '。', 'success');
+          });
+        nameIn = field(form.fields, '渠道名称', 'text', {required: true, maxLength: 100, value: existing?.name || '', placeholder: '例如：安全值班飞书群'});
+        if (!editing) {
+          kindIn = field(form.fields, '渠道类型', 'select', {choices: [
+            {value: 'feishu', label: '飞书机器人（交互卡片）'},
+            {value: 'wecom', label: '企业微信机器人（Markdown）'},
+            {value: 'dingtalk', label: '钉钉机器人（Markdown）'},
+            {value: 'telegram', label: 'Telegram Bot'},
+            {value: 'webhook', label: '通用 Webhook（JSON + HMAC）'}
+          ]});
+        }
+        urlIn = field(form.fields, 'Webhook URL（HTTPS）', 'url', {maxLength: 2048, placeholder: editing ? '留空则保留原地址' : 'https://...'});
+        secretIn = field(form.fields, '加签 / HMAC 密钥（可选）', 'password', {maxLength: 512, placeholder: editing ? (existing.hasSecret ? '已配置，留空保持不变' : '可选，留空不加签') : '可选'});
+        botTokenIn = field(form.fields, 'Telegram Bot Token', 'password', {maxLength: 256, placeholder: editing ? '留空则保留原 Token' : '123456:ABC-DEF...'});
+        chatIdIn = field(form.fields, 'Telegram Chat ID', 'text', {maxLength: 128, placeholder: editing ? '留空则保留原 Chat ID' : '-1001234567890'});
+        enabledIn = field(form.fields, '启用该通知渠道', 'checkbox', {checked: editing ? existing.enabled : true});
+
+        const syncKindFields = () => {
+          const kind = editing ? existing.kind : kindIn.value;
+          const isTg = kind === 'telegram';
+          const hasSecretField = kind === 'feishu' || kind === 'dingtalk' || kind === 'webhook';
+          urlIn.parentElement.hidden = isTg;
+          urlIn.required = !isTg && !editing;
+          secretIn.parentElement.hidden = !hasSecretField;
+          botTokenIn.parentElement.hidden = !isTg;
+          botTokenIn.required = isTg && !editing;
+          chatIdIn.parentElement.hidden = !isTg;
+          chatIdIn.required = isTg && !editing;
+        };
+        if (kindIn) kindIn.addEventListener('change', syncKindFields);
+        syncKindFields();
+        openChannelDrawer(editing ? ('编辑渠道 · ' + existing.name) : '新增通知渠道', form.element);
+      };
+
+      const testChannel = async (ch, trigger) => {
+        if (trigger) trigger.disabled = true;
+        try {
+          const res = await api('api/notification-channels/' + encodeURIComponent(ch.id) + '/test', {method: 'POST', body: '{}'}, epoch);
+          await refresh();
+          if (res.ok) showMessage('测试消息已发送至「' + ch.name + '」。', 'success');
+          else showMessage('测试发送失败（' + ch.name + '）：' + (res.error || '目标拒绝或不可达'), 'warning');
+        } finally { if (trigger) trigger.disabled = false; }
+      };
+
+      const toggleChannel = async (ch, trigger) => {
+        if (trigger) trigger.disabled = true;
+        try {
+          await api('api/notification-channels/' + encodeURIComponent(ch.id), {method: 'PATCH', body: JSON.stringify({enabled: !ch.enabled})}, epoch);
+          await refresh();
+          showMessage((!ch.enabled ? '已启用渠道 ' : '已停用渠道 ') + ch.name + '。', 'success');
+        } finally { if (trigger) trigger.disabled = false; }
+      };
+
+      const deleteChannel = async (ch, trigger) => {
+        const ok = await ui.confirm({
+          title: '确认删除通知渠道',
+          details: [['渠道名称', ch.name], ['渠道类型', channelKindLabels[ch.kind] || ch.kind]],
+          notice: '删除后该渠道将不再接收新的高危审批通知。',
+          confirmLabel: '确认删除',
+          danger: true,
+          trigger,
+        });
+        if (!ok) return;
+        await api('api/notification-channels/' + encodeURIComponent(ch.id), {method: 'DELETE'}, epoch);
+        await refresh();
+        showMessage('已删除通知渠道 ' + ch.name + '。', 'success');
+      };
+
+      const toolbar = el('div', null, 'section-toolbar');
+      toolbar.append(button('新增渠道', () => openChannelForm(null), {variant: 'primary', small: true}));
+      chPanel.append(toolbar);
+      chPanel.append(table(['渠道名称', '类型', '目标摘要', '状态', '最近测试', '操作'], dbChannels.map(ch => {
+        const [tLabel, tTone] = channelTestStates[ch.lastTestStatus] || ['未测试', 'neutral'];
+        const testBadge = badge(tLabel, tTone);
+        if (ch.lastTestError) testBadge.title = ch.lastTestError;
+        const actions = el('div', null, 'table-actions');
+        actions.append(
+          button('测试发送', trigger => testChannel(ch, trigger), {small: true}),
+          button('编辑', () => openChannelForm(ch), {small: true}),
+          button(ch.enabled ? '停用' : '启用', trigger => toggleChannel(ch, trigger), {small: true}),
+          button('删除', trigger => deleteChannel(ch, trigger), {small: true, variant: 'danger'})
+        );
+        return [
+          ch.name,
+          badge(channelKindLabels[ch.kind] || ch.kind, 'info'),
+          el('span', ch.targetHint || '—', 'mg-code'),
+          boolBadge(ch.enabled, '启用', '停用'),
+          testBadge,
+          actions
+        ];
+      }), {empty: '尚未配置通知渠道，点击右上角「新增渠道」接入飞书、企微、钉钉、Telegram 或 Webhook。', label: '审批通知渠道列表，可横向滚动'}));
+      chPanel.append(chDrawer);
+      parent.append(chPanel);
+    }
+
     if (snapshot.hasDbConsoleLogin) {
       let curPass, newPass, confirmPass;
       const pwdForm = ui.form('修改控制台登录密钥', '仅对数据库托管的独立控制台账号生效；修改后将清除其他浏览器会话。', '更新登录密钥', async () => {
@@ -1092,7 +1269,7 @@
       confirmPass = field(pwdForm.fields, '确认新登录密钥', 'password', {required: true, maxLength: 128});
       parent.append(pwdForm.element);
     }
-    if (snapshot.admin) parent.append(listPanel('通知投递', '以下是当前管理视图中的真实投递记录。', ['操作 ID', '投递状态', '尝试次数', '下次尝试'], (snapshot.notifications || []).map(item => [ui.copyID(item.actionId), badge(({PENDING: '待投递', SENDING: '投递中', SENT: '已送达', FAILED: '投递失败', SUPERSEDED: '已被后续状态替代'})[item.state] || '状态待核对', item.state === 'SENT' ? 'success' : 'warning'), item.attempts, item.nextAt ? ui.date(item.nextAt) : '—'])));
+    if (snapshot.admin) parent.append(listPanel('通知投递', '以下是当前管理视图中的真实投递记录。', ['操作 ID', '投递状态', '尝试次数', '下次尝试', '最近错误'], (snapshot.notifications || []).map(item => [ui.copyID(item.actionId), badge(({PENDING: '待投递', SENDING: '投递中', SENT: '已送达', FAILED: '投递失败', SUPERSEDED: '已被后续状态替代'})[item.state] || '状态待核对', item.state === 'SENT' ? 'success' : 'warning'), item.attempts, item.nextAt ? ui.date(item.nextAt) : '—', item.lastError || '—'])));
     else parent.append(notice('通知投递明细需要管理员权限。当前身份仅能查看接入配置状态。', 'neutral'));
   }
   function handleError(error) {
@@ -1169,7 +1346,32 @@
       if (plan.newAmount) return `订单 ${target}，金额 ${plan.oldAmount} → ${plan.newAmount}，预计 ${plan.affectedRows} 行`;
       return `删除订单 ${target}，预计 ${plan.affectedRows} 行`;
     };
-    parent.append(listPanel('待批写', '申请人不能自批；重复决定返回明确的版本冲突。', ['计划', '状态', '资源', '预览', '操作'], writes.map(row => [ui.shortID(row.requestId), stateBadge('action', row.state === 'DEFERRED' ? 'PENDING_APPROVAL' : row.state), ui.shortID(row.resourceId), writePreview(row.highRisk), row.state === 'DEFERRED' ? button('批准', trigger => decideWrite(row.requestId, true, trigger), {small: true}) : '—'])));
+    const claimWriteCode = async (id, trigger) => {
+      if (trigger) trigger.disabled = true;
+      try {
+        const res = await api('api/v2/self-service/write-requests/' + encodeURIComponent(id) + '/authorization-code');
+        await showOneTimeSecrets('高危操作一次性授权码', [
+          {label: '一次性授权码（仅显示一次，请在原调用端 resume 时提交）', value: res.authorizationCode || ''},
+          {label: '有效期至', value: res.expiresAt ? ui.date(res.expiresAt) : '—'}
+        ]);
+      } catch (error) {
+        showMessage(error.publicMessage || '未能领取授权码。', 'warning');
+      } finally { if (trigger) trigger.disabled = false; }
+    };
+    parent.append(listPanel('待批写', '申请人不能自批；高危写操作获批后可在此领取一次性授权码。', ['计划', '状态', '资源', '预览', '操作'], writes.map(row => {
+      let actionCell = '—';
+      if (row.state === 'DEFERRED') {
+        const box = el('div', null, 'table-actions');
+        box.append(
+          button('批准', trigger => decideWrite(row.requestId, true, trigger), {small: true, variant: 'primary'}),
+          button('拒绝', trigger => decideWrite(row.requestId, false, trigger), {small: true, variant: 'danger'})
+        );
+        actionCell = box;
+      } else if (row.state === 'APPROVED' || row.state === 'READY') {
+        actionCell = button('领取授权码', trigger => claimWriteCode(row.requestId, trigger), {small: true, variant: 'primary'});
+      }
+      return [ui.shortID(row.requestId), stateBadge('action', row.state === 'DEFERRED' ? 'PENDING_APPROVAL' : row.state), ui.shortID(row.resourceId), writePreview(row.highRisk), actionCell];
+    })));
     parent.append(listPanel('撤销记录', '每次撤销的影响计数来自服务端审计。', ['序号', '级别', '目标', '主体', '资源', '授予', '凭据', '时间'], revocations.map(row => [row.seq, row.kind, ui.shortID(row.targetId), row.subjectId ? ui.shortID(row.subjectId) : '—', row.resourceId ? ui.shortID(row.resourceId) : '—', String(row.grants), String(row.credentials), row.createdAt])));
     let kind, target, reason;
     const form = ui.form('执行撤销', '撤销先提交即生效；影响计数随后出现在上方记录。', '确认撤销', async trigger => {
