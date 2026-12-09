@@ -5,6 +5,7 @@ image:
   tag: ""
   pullSecrets: []
 
+# Required when metadata.source is "nacos".
 nacos:
   url: ""
   namespaceId: ""
@@ -13,12 +14,21 @@ nacos:
   authSecret: ""
 
 metadata:
+  # Supported values: "nacos" (default) or "env".
+  source: "nacos"
+  # Required when metadata.source is "nacos"; optional when "env" or running migration Jobs.
   caSecret: ""
+  # Required when metadata.source is "nacos".
   passwordSecret: ""
   passwordKey: password
+  # Required when metadata.source is "env".
+  dsnSecret: ""
+  dsnKey: dsn
 
 runtimeSecret: ""
+# Optional. Omit to run without a mounted console.json. Required if connectorAllowedCIDRs is set.
 consoleSecret: ""
+# Optional comma-separated CIDRs for approved connector destinations. Requires consoleSecret.
 connectorAllowedCIDRs: ""
 
 # Split console frontend. The gateway keeps its loopback listener; the
@@ -28,6 +38,7 @@ console:
   enabled: true
   replicas: 1
   listen: 0.0.0.0:8080
+  containerPort: 8080
   servicePort: 8080
   resources:
     requests:
@@ -39,7 +50,13 @@ console:
 # The gateway Service targets the loopback-preserving ingress sidecar. A
 # NetworkPolicy allows only the console frontend pods to reach it.
 gateway:
+  replicas: 1
+  listen: 127.0.0.1:18082
+  containerPort: 18082
   servicePort: 18082
+  authMode: dev-tokens
+  legacyDemo: disabled
+  resourceCatalog: disabled
   ingress:
     listen: 0.0.0.0:18080
     port: 18080
@@ -51,15 +68,12 @@ gateway:
       limits:
         memory: 64Mi
 
-# The connector intentionally refuses plain HTTP to a non-loopback Jenkins
-# endpoint. The isolated CCE acceptance therefore exposes the cluster-internal
-# Jenkins HTTP port only on the pod's loopback interface. The Jenkins App
-# entered in the console uses http://127.0.0.1:18083; the proxy never has a
-# Service and is not reachable outside the pod network namespace.
+# Optional loopback TCP proxy for cluster-internal HTTP Jenkins endpoints during
+# isolated acceptance. Disabled by default; supply target when enabling.
 jenkinsProxy:
-  enabled: true
+  enabled: false
   listen: 127.0.0.1:18083
-  target: infra-jenkins.infra.svc.cluster.local:8080
+  target: ""
   resources:
     requests:
       cpu: 10m
@@ -79,3 +93,4 @@ migration:
   mode: ""
   runId: ""
   dsnSecret: ""
+  dsnKey: dsn
