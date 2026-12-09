@@ -1,37 +1,55 @@
-# staging 环境覆盖值。一套 Chart，多套 values；Secret 名称按环境隔离。
+# staging 环境占位覆盖值。部署时通过 --set / --set-string 或私有 values 文件注入镜像仓库、Nacos 与 Secret 名称。
 image:
-  repository: swr.cn-east-2.myhuaweicloud.com/dx_x2era/zhiqi
-  digest: ''
-  tag: ''
-  pullSecrets:
-  - name: default-secret
+  repository: ""
+  digest: ""
+  tag: ""
+  pullSecrets: []
+
 nacos:
-  url: http://infra-core-nacos-headless.infra.svc.cluster.local:8848/nacos
-  namespaceId: zhiqi-staging
-  group: ZHIQI
-  dataId: metadata-pg.json
-  authSecret: zhiqi-staging-nacos
+  url: ""
+  namespaceId: ""
+  group: ""
+  dataId: ""
+  authSecret: ""
+
 metadata:
-  caSecret: zhiqi-staging-postgres-ca
-  passwordSecret: zhiqi-staging-postgres
+  source: "nacos"
+  caSecret: ""
+  passwordSecret: ""
   passwordKey: password
-runtimeSecret: zhiqi-staging-runtime
-consoleSecret: zhiqi-staging-console
-connectorAllowedCIDRs: 127.0.0.1/32
+  dsnSecret: ""
+  dsnKey: dsn
+
+runtimeSecret: ""
+consoleSecret: ""
+connectorAllowedCIDRs: ""
+
 console:
   enabled: true
   replicas: 1
   listen: 0.0.0.0:8080
+  containerPort: 8080
   servicePort: 8080
+
 gateway:
+  replicas: 1
+  listen: 127.0.0.1:18082
+  containerPort: 18082
   servicePort: 18082
+  authMode: dev-tokens
+  legacyDemo: disabled
+  resourceCatalog: disabled
   ingress:
     listen: 0.0.0.0:18080
     port: 18080
     target: 127.0.0.1:18082
+
 jenkinsProxy:
   enabled: false
+  target: ""
+
 migration:
-  mode: ''
-  runId: ''
-  dsnSecret: zhiqi-staging-migration
+  mode: ""
+  runId: ""
+  dsnSecret: ""
+  dsnKey: dsn

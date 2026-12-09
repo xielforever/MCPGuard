@@ -1,4 +1,13 @@
 {{- if not .Values.migration.mode }}
+{{- $metadataSource := .Values.metadata.source | default "nacos" }}
+{{- if not (has $metadataSource (list "nacos" "env")) }}
+{{- fail "metadata.source must be nacos or env" }}
+{{- end }}
+{{- if and .Values.connectorAllowedCIDRs (not .Values.consoleSecret) }}
+{{- fail "consoleSecret is required when connectorAllowedCIDRs is set" }}
+{{- end }}
+{{- $mountCA := or (eq $metadataSource "nacos") (not (empty .Values.metadata.caSecret)) }}
+{{- $hasVolumes := or (not (empty .Values.consoleSecret)) $mountCA }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -6,7 +15,7 @@ metadata:
   labels:
     {{- include "zhiqi.selector" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.gateway.replicas | default 1 }}
   strategy:
     type: Recreate
   selector:
@@ -33,21 +42,25 @@ spec:
             {{- include "zhiqi.containerSecurityContext" . | nindent 12 }}
           ports:
             - name: loopback
-              containerPort: 18082
+              containerPort: {{ .Values.gateway.containerPort | default 18082 }}
               protocol: TCP
           env:
             - name: MCPGUARD_LISTEN
-              value: "127.0.0.1:18082"
+              value: {{ .Values.gateway.listen | default "127.0.0.1:18082" | quote }}
             - name: MCPGUARD_AUTH_MODE
-              value: "dev-tokens"
+              value: {{ .Values.gateway.authMode | default "dev-tokens" | quote }}
             - name: MCPGUARD_LEGACY_DEMO
-              value: "disabled"
+              value: {{ .Values.gateway.legacyDemo | default "disabled" | quote }}
             - name: MCPGUARD_RESOURCE_CATALOG
-              value: "disabled"
+              value: {{ .Values.gateway.resourceCatalog | default "disabled" | quote }}
+            {{- if .Values.consoleSecret }}
             - name: MCPGUARD_CONSOLE_CONFIG
               value: "/etc/zhiqi/console/console.json"
+            {{- end }}
+            {{- if .Values.connectorAllowedCIDRs }}
             - name: MCPGUARD_CONNECTOR_ALLOWED_CIDRS
-              value: {{ required "connectorAllowedCIDRs must contain the approved Jenkins destinations" .Values.connectorAllowedCIDRs | quote }}
+              value: {{ .Values.connectorAllowedCIDRs | quote }}
+            {{- end }}
             - name: MCPGUARD_ENCRYPTION_KEY
               valueFrom:
                 secretKeyRef:
@@ -59,39 +72,57 @@ spec:
                   name: {{ .Values.runtimeSecret | quote }}
                   key: planKey
             - name: ZHIQI_METADATA_SOURCE
-              value: "nacos"
+              value: {{ $metadataSource | quote }}
+            {{- if eq $metadataSource "nacos" }}
             - name: ZHIQI_METADATA_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ required "metadata.passwordSecret is required" .Values.metadata.passwordSecret | quote }}
+                  name: {{ required "metadata.passwordSecret is required when metadata.source is nacos" .Values.metadata.passwordSecret | quote }}
                   key: {{ .Values.metadata.passwordKey | default "password" | quote }}
             - name: ZHIQI_METADATA_CA_FILE
               value: "/etc/zhiqi/postgres/ca.crt"
             - name: ZHIQI_NACOS_URL
-              value: {{ required "nacos.url is required" .Values.nacos.url | quote }}
+              value: {{ required "nacos.url is required when metadata.source is nacos" .Values.nacos.url | quote }}
             - name: ZHIQI_NACOS_NAMESPACE_ID
-              value: {{ required "nacos.namespaceId is required" .Values.nacos.namespaceId | quote }}
+              value: {{ required "nacos.namespaceId is required when metadata.source is nacos" .Values.nacos.namespaceId | quote }}
             - name: ZHIQI_NACOS_GROUP
-              value: {{ required "nacos.group is required" .Values.nacos.group | quote }}
+              value: {{ required "nacos.group is required when metadata.source is nacos" .Values.nacos.group | quote }}
             - name: ZHIQI_NACOS_DATA_ID
-              value: {{ required "nacos.dataId is required" .Values.nacos.dataId | quote }}
+              value: {{ required "nacos.dataId is required when metadata.source is nacos" .Values.nacos.dataId | quote }}
             - name: ZHIQI_NACOS_USERNAME
               valueFrom:
                 secretKeyRef:
-                  name: {{ required "nacos.authSecret is required" .Values.nacos.authSecret | quote }}
+                  name: {{ required "nacos.authSecret is required when metadata.source is nacos" .Values.nacos.authSecret | quote }}
                   key: username
             - name: ZHIQI_NACOS_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.nacos.authSecret | quote }}
                   key: password
+            {{- else }}
+            - name: MCPGUARD_METADATA_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "metadata.dsnSecret is required when metadata.source is env" .Values.metadata.dsnSecret | quote }}
+                  key: {{ .Values.metadata.dsnKey | default "dsn" | quote }}
+            {{- if .Values.metadata.caSecret }}
+            - name: ZHIQI_METADATA_CA_FILE
+              value: "/etc/zhiqi/postgres/ca.crt"
+            {{- end }}
+            {{- end }}
+          {{- if $hasVolumes }}
           volumeMounts:
+            {{- if .Values.consoleSecret }}
             - name: console
               mountPath: /etc/zhiqi/console
               readOnly: true
+            {{- end }}
+            {{- if $mountCA }}
             - name: postgres-ca
               mountPath: /etc/zhiqi/postgres
               readOnly: true
+            {{- end }}
+          {{- end }}
           startupProbe:
             exec:
               command: ["/usr/local/bin/mcpguard", "probe", "live"]
@@ -145,17 +176,23 @@ spec:
           resources:
             {{- toYaml .Values.gateway.ingress.resources | nindent 12 }}
         {{- end }}
+      {{- if $hasVolumes }}
       volumes:
+        {{- if .Values.consoleSecret }}
         - name: console
           secret:
-            secretName: {{ required "consoleSecret is required" .Values.consoleSecret | quote }}
+            secretName: {{ .Values.consoleSecret | quote }}
             items:
               - key: console.json
                 path: console.json
+        {{- end }}
+        {{- if $mountCA }}
         - name: postgres-ca
           secret:
-            secretName: {{ required "metadata.caSecret is required" .Values.metadata.caSecret | quote }}
+            secretName: {{ required "metadata.caSecret is required when metadata.source is nacos" .Values.metadata.caSecret | quote }}
             items:
               - key: ca.crt
                 path: ca.crt
+        {{- end }}
+      {{- end }}
 {{- end }}

@@ -1,47 +1,57 @@
-# 生产环境覆盖值。一套 Chart，多套 values；Secret 名称按环境隔离。
-# CCE 首版生产发布值（非秘密）。
-# SunMao 流水线通过 --set-string 覆盖 image.tag、Nacos、元数据库与 Secret 名称。
+# 生产环境占位覆盖值（非秘密）。
+# 发布流水线（如 SunMao）或人工发布时通过 --set / --set-string 或私有 values 文件注入镜像、Nacos、元数据库与 Secret 名称。
 image:
-  repository: swr.cn-east-2.myhuaweicloud.com/dx_x2era/zhiqi
+  repository: ""
   digest: ""
   tag: ""
-  pullSecrets:
-    - name: default-secret
+  pullSecrets: []
 
 nacos:
-  url: http://infra-core-nacos-headless.infra.svc.cluster.local:8848/nacos
-  namespaceId: zhiqi
-  group: ZHIQI
-  dataId: metadata-pg.json
-  authSecret: zhiqi-nacos
+  url: ""
+  namespaceId: ""
+  group: ""
+  dataId: ""
+  authSecret: ""
 
 metadata:
-  caSecret: zhiqi-postgres-ca
-  passwordSecret: zhiqi-postgres
+  source: "nacos"
+  caSecret: ""
+  passwordSecret: ""
   passwordKey: password
+  dsnSecret: ""
+  dsnKey: dsn
 
-runtimeSecret: zhiqi-runtime
-consoleSecret: zhiqi-console
-connectorAllowedCIDRs: "127.0.0.1/32"
+runtimeSecret: ""
+consoleSecret: ""
+connectorAllowedCIDRs: ""
 
 console:
   enabled: true
   replicas: 1
   listen: 0.0.0.0:8080
+  containerPort: 8080
   servicePort: 8080
 
 gateway:
+  replicas: 1
+  listen: 127.0.0.1:18082
+  containerPort: 18082
   servicePort: 18082
+  authMode: dev-tokens
+  legacyDemo: disabled
+  resourceCatalog: disabled
   ingress:
     listen: 0.0.0.0:18080
     port: 18080
     target: 127.0.0.1:18082
 
-# 首版生产入口不启用验收用的 Jenkins 回环代理。
+# 生产入口默认不启用验收用的 Jenkins 回环代理。
 jenkinsProxy:
   enabled: false
+  target: ""
 
 migration:
   mode: ""
   runId: ""
-  dsnSecret: zhiqi-migration
+  dsnSecret: ""
+  dsnKey: dsn

@@ -38,7 +38,7 @@ spec:
             - --allow-non-loopback
           ports:
             - name: http
-              containerPort: 8080
+              containerPort: {{ .Values.console.containerPort | default 8080 }}
               protocol: TCP
           securityContext:
             {{- include "zhiqi.containerSecurityContext" . | nindent 12 }}

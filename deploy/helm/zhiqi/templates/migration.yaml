@@ -43,18 +43,22 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: {{ required "migration.dsnSecret is required" $.Values.migration.dsnSecret | quote }}
-                  key: dsn
+                  key: {{ $.Values.migration.dsnKey | default "dsn" | quote }}
+          {{- if $.Values.metadata.caSecret }}
           volumeMounts:
             - name: postgres-ca
               mountPath: /etc/zhiqi/postgres
               readOnly: true
+          {{- end }}
           resources:
             {{- toYaml $.Values.resources | nindent 12 }}
+      {{- if $.Values.metadata.caSecret }}
       volumes:
         - name: postgres-ca
           secret:
-            secretName: {{ required "metadata.caSecret is required" $.Values.metadata.caSecret | quote }}
+            secretName: {{ $.Values.metadata.caSecret | quote }}
             items:
               - key: ca.crt
                 path: ca.crt
+      {{- end }}
 {{- end }}
