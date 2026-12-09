@@ -85,21 +85,36 @@ func verifyConsolePassword(encoded, password string) bool {
 	return subtle.ConstantTimeCompare(dk, expected) == 1
 }
 
-func (c *Console) authenticateDBLogin(ctx context.Context, username, password string) (orgID, principalID string, ok bool) {
-	if len(password) < minConsolePasswordLen || len(password) > maxConsolePasswordLen || username == "" || len(username) > 64 {
-		return "", "", false
+func (c *Console) authenticateDBLogin(ctx context.Context, username, password string) (orgID, principalID string, ok, handled bool) {
+	if username == "" || len(username) > 64 {
+		return "", "", false, false
 	}
 	var hash string
+	var enabled bool
 	err := c.Service.Store.Pool.QueryRow(ctx,
-		`SELECT org_id::text,principal_id::text,password_hash FROM mcpguard.console_logins WHERE username=$1 AND enabled`,
-		username).Scan(&orgID, &principalID, &hash)
+		`SELECT org_id::text,principal_id::text,password_hash,enabled FROM mcpguard.console_logins WHERE username=$1`,
+		username).Scan(&orgID, &principalID, &hash, &enabled)
 	if err != nil {
-		return "", "", false
+		return "", "", false, false
+	}
+	if !enabled || len(password) < minConsolePasswordLen || len(password) > maxConsolePasswordLen {
+		return "", "", false, true
 	}
 	if !verifyConsolePassword(hash, password) {
-		return "", "", false
+		return "", "", false, true
 	}
-	return orgID, principalID, true
+	return orgID, principalID, true, true
+}
+
+func (c *Console) hasDBLoginForPrincipal(ctx context.Context, orgID, principalID string) bool {
+	var exists bool
+	err := c.Service.Store.Pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM mcpguard.console_logins WHERE org_id=$1 AND principal_id=$2)`,
+		orgID, principalID).Scan(&exists)
+	if err != nil {
+		return true
+	}
+	return exists
 }
 
 func (c *Console) revokeSessions(orgID, principalID, keepCookie string) {
@@ -271,6 +286,7 @@ func (c *Console) handleCreateUser(w http.ResponseWriter, r *http.Request, p met
 		safeHTTPError(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	jsonReply(w, out)
 }
 
@@ -316,7 +332,7 @@ func (s *Service) createUser(ctx context.Context, p metadata.Principal, in creat
 	if !s.isAdmin(ctx, tx, p) {
 		return nil, ErrDenied
 	}
-	if match != "" && !revisionMatches(match, rev) {
+	if !revisionMatches(match, rev) {
 		return nil, ErrConflict
 	}
 
@@ -461,7 +477,7 @@ func (s *Service) updateUser(ctx context.Context, p metadata.Principal, targetID
 	if !s.isAdmin(ctx, tx, p) {
 		return nil, ErrDenied
 	}
-	if match != "" && !revisionMatches(match, rev) {
+	if !revisionMatches(match, rev) {
 		return nil, ErrConflict
 	}
 
@@ -535,6 +551,7 @@ func (c *Console) handleRotateUserToken(w http.ResponseWriter, r *http.Request, 
 	} else {
 		c.revokeSessions(p.OrgID, targetID, "")
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	jsonReply(w, out)
 }
 
@@ -561,7 +578,7 @@ func (s *Service) rotateUserToken(ctx context.Context, p metadata.Principal, tar
 	if !s.isAdmin(ctx, tx, p) {
 		return nil, nil, ErrDenied
 	}
-	if match != "" && !revisionMatches(match, rev) {
+	if !revisionMatches(match, rev) {
 		return nil, nil, ErrConflict
 	}
 
@@ -616,19 +633,18 @@ func (c *Console) handleManageConsoleLogin(w http.ResponseWriter, r *http.Reques
 	}
 	username := strings.TrimSpace(text(v, "username"))
 	password := text(v, "password")
+	resetPassword, _ := v["resetPassword"].(bool)
 	if enabled {
 		if !consoleUsernamePattern.MatchString(username) {
 			safeHTTPError(w, ErrInput)
 			return
 		}
-		if password == "" {
-			password = secret()
-		} else if len(password) < minConsolePasswordLen || len(password) > maxConsolePasswordLen {
+		if password != "" && (len(password) < minConsolePasswordLen || len(password) > maxConsolePasswordLen) {
 			safeHTTPError(w, ErrInput)
 			return
 		}
 	}
-	out, err := c.Service.manageConsoleLogin(r.Context(), p, targetID, enabled, username, password, r.Header.Get("If-Match"))
+	out, err := c.Service.manageConsoleLogin(r.Context(), p, targetID, enabled, username, password, resetPassword, r.Header.Get("If-Match"))
 	if err != nil {
 		safeHTTPError(w, err)
 		return
@@ -638,18 +654,11 @@ func (c *Console) handleManageConsoleLogin(w http.ResponseWriter, r *http.Reques
 		keep = cookieVal
 	}
 	c.revokeSessions(p.OrgID, targetID, keep)
+	w.Header().Set("Cache-Control", "no-store")
 	jsonReply(w, out)
 }
 
-func (s *Service) manageConsoleLogin(ctx context.Context, p metadata.Principal, targetID string, enabled bool, username, password, match string) (map[string]any, error) {
-	var passwordHash string
-	var err error
-	if enabled {
-		passwordHash, err = hashConsolePassword(password)
-		if err != nil {
-			return nil, err
-		}
-	}
+func (s *Service) manageConsoleLogin(ctx context.Context, p metadata.Principal, targetID string, enabled bool, username, password string, resetPassword bool, match string) (map[string]any, error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -668,7 +677,7 @@ func (s *Service) manageConsoleLogin(ctx context.Context, p metadata.Principal, 
 	if !s.isAdmin(ctx, tx, p) {
 		return nil, ErrDenied
 	}
-	if match != "" && !revisionMatches(match, rev) {
+	if !revisionMatches(match, rev) {
 		return nil, ErrConflict
 	}
 	var targetExists bool
@@ -678,15 +687,39 @@ func (s *Service) manageConsoleLogin(ctx context.Context, p metadata.Principal, 
 	if !targetExists {
 		return nil, ErrInput
 	}
+	issuedPassword := ""
 	if enabled {
-		if _, err = tx.Exec(ctx,
-			`INSERT INTO mcpguard.console_logins(org_id,principal_id,username,password_hash,enabled,updated_at) VALUES($1,$2,$3,$4,true,clock_timestamp())
-			 ON CONFLICT(org_id,principal_id) DO UPDATE SET username=EXCLUDED.username,password_hash=EXCLUDED.password_hash,enabled=true,updated_at=clock_timestamp()`,
-			p.OrgID, targetID, username, passwordHash); err != nil {
-			if isUniqueViolation(err) {
-				return nil, ErrConflict
-			}
+		var hasExisting bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mcpguard.console_logins WHERE org_id=$1 AND principal_id=$2)`, p.OrgID, targetID).Scan(&hasExisting); err != nil {
 			return nil, err
+		}
+		if !hasExisting || password != "" || resetPassword {
+			if password == "" {
+				password = secret()
+			}
+			passwordHash, err := hashConsolePassword(password)
+			if err != nil {
+				return nil, err
+			}
+			if _, err = tx.Exec(ctx,
+				`INSERT INTO mcpguard.console_logins(org_id,principal_id,username,password_hash,enabled,updated_at) VALUES($1,$2,$3,$4,true,clock_timestamp())
+				 ON CONFLICT(org_id,principal_id) DO UPDATE SET username=EXCLUDED.username,password_hash=EXCLUDED.password_hash,enabled=true,updated_at=clock_timestamp()`,
+				p.OrgID, targetID, username, passwordHash); err != nil {
+				if isUniqueViolation(err) {
+					return nil, ErrConflict
+				}
+				return nil, err
+			}
+			issuedPassword = password
+		} else {
+			if _, err = tx.Exec(ctx,
+				`UPDATE mcpguard.console_logins SET username=$3,enabled=true,updated_at=clock_timestamp() WHERE org_id=$1 AND principal_id=$2`,
+				p.OrgID, targetID, username); err != nil {
+				if isUniqueViolation(err) {
+					return nil, ErrConflict
+				}
+				return nil, err
+			}
 		}
 	} else {
 		if targetID == p.ID {
@@ -712,7 +745,9 @@ func (s *Service) manageConsoleLogin(ctx context.Context, p metadata.Principal, 
 	}
 	if enabled {
 		res["consoleUsername"] = username
-		res["consolePassword"] = password
+		if issuedPassword != "" {
+			res["consolePassword"] = issuedPassword
+		}
 	}
 	return res, nil
 }

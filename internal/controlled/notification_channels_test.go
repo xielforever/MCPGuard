@@ -260,3 +260,53 @@ func TestChannelVaultRoundTrip(t *testing.T) {
 		t.Fatal("expected cross-org vault open to fail")
 	}
 }
+
+func TestFanOutDeliverConcurrentAndPartialFailure(t *testing.T) {
+	notice := ApprovalNotice{
+		Event:      "APPROVAL_REQUIRED",
+		ActionID:   "11111111-2222-3333-4444-555555555555",
+		ToolName:   "k8s.rollout_restart",
+		Resource:   "prod-cluster",
+		Requester:  "alice",
+		ExpiresAt:  time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC),
+		ConsoleURL: "http://127.0.0.1:8080/web/#action=11111111-2222-3333-4444-555555555555",
+	}
+	client := newNotificationHTTPClient(true)
+
+	slowOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(120 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowOK.Close()
+
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer failSrv.Close()
+
+	channels := []loadedChannel{
+		{id: "1", name: "slow-1", kind: ChannelWebhook, cfg: channelSecretConfig{WebhookURL: slowOK.URL + "/1"}},
+		{id: "2", name: "slow-2", kind: ChannelWebhook, cfg: channelSecretConfig{WebhookURL: slowOK.URL + "/2"}},
+		{id: "3", name: "slow-3", kind: ChannelWebhook, cfg: channelSecretConfig{WebhookURL: slowOK.URL + "/3"}},
+		{id: "4", name: "fail-1", kind: ChannelWebhook, cfg: channelSecretConfig{WebhookURL: failSrv.URL + "/4"}},
+	}
+	start := time.Now()
+	ok, errSummary := fanOutDeliver(context.Background(), client, channels, notice, start)
+	elapsed := time.Since(start)
+	if !ok {
+		t.Fatalf("expected partial success ok=true, got false (err=%q)", errSummary)
+	}
+	if !strings.Contains(errSummary, "webhook:") {
+		t.Fatalf("expected failure summary to mention failed channel, got %q", errSummary)
+	}
+	if elapsed >= 300*time.Millisecond {
+		t.Fatalf("expected concurrent fan-out (<300ms for three 120ms channels), took %v", elapsed)
+	}
+
+	allFail := []loadedChannel{
+		{id: "f1", name: "fail-1", kind: ChannelWebhook, cfg: channelSecretConfig{WebhookURL: failSrv.URL + "/a"}},
+	}
+	if ok, _ := fanOutDeliver(context.Background(), client, allFail, notice, time.Now()); ok {
+		t.Fatal("expected ok=false when all channels fail")
+	}
+}
