@@ -5,27 +5,29 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/jackc/pgx/v5"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
-// Telegram notifications never carry approval credentials or business payloads.
-// The browser decision endpoint remains independently authenticated. A leased
-// outbox is at-least-once: a crash after delivery can produce a duplicate notice.
+// Outbound approval notifications never carry approval credentials or business
+// payloads. The browser decision endpoint remains independently authenticated.
+// A leased outbox is at-least-once: a crash after delivery can produce a
+// duplicate notice.
 type NotificationConfig struct{ OrgID, BotToken, ChatID, TestOrigin string }
 type Notifier struct {
-	service *Service
-	cfg     NotificationConfig
-	client  *http.Client
+	service       *Service
+	cfg           NotificationConfig
+	client        *http.Client
+	allowLoopback bool
 }
 
 func OpenNotifier(s *Service, path string) (*Notifier, error) {
-	n := &Notifier{service: s, client: &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, MaxResponseHeaderBytes: 8192, ResponseHeaderTimeout: 2 * time.Second}}}
+	n := &Notifier{service: s, client: newNotificationHTTPClient(false)}
 	if path == "" {
 		return n, nil
 	}
@@ -46,61 +48,136 @@ func OpenNotifier(s *Service, path string) (*Notifier, error) {
 		if e != nil || u.Scheme != "http" || !loopbackAddress(u.Host) || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 			return nil, errors.New("notification test receiver must be a loopback origin")
 		}
+		n.allowLoopback = true
+		n.client = newNotificationHTTPClient(true)
 	}
 	return n, nil
 }
+
 func (n *Notifier) Configured() bool { return n != nil && n.cfg.BotToken != "" }
-func (n *Notifier) send(ctx context.Context, id string) error {
-	base := "https://api.telegram.org"
-	if n.cfg.TestOrigin != "" {
-		base = n.cfg.TestOrigin
+
+func (n *Notifier) ConfiguredForOrg(ctx context.Context, orgID string) bool {
+	if n == nil {
+		return false
 	}
-	body, _ := json.Marshal(map[string]any{"chat_id": n.cfg.ChatID, "text": "执契有一笔操作待审批。操作编号 " + id + "\n请在运行执契的电脑上打开控制台 " + n.service.Origin + "/web/#action=" + id, "link_preview_options": map[string]bool{"is_disabled": true}})
-	req, e := http.NewRequestWithContext(ctx, "POST", base+"/bot"+n.cfg.BotToken+"/sendMessage", bytes.NewReader(body))
-	if e != nil {
-		return errors.New("notification request rejected")
+	if n.cfg.BotToken != "" && (n.cfg.OrgID == "" || n.cfg.OrgID == orgID) {
+		return true
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, e := n.client.Do(req)
-	if e != nil {
-		return errors.New("notification unavailable")
+	if n.service == nil || n.service.Store == nil || orgID == "" {
+		return false
 	}
-	defer resp.Body.Close()
-	raw, e := io.ReadAll(io.LimitReader(resp.Body, 8193))
-	if e != nil || len(raw) > 8192 || resp.StatusCode != 200 {
-		return errors.New("notification rejected")
+	var exists bool
+	if err := n.service.Store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mcpguard.notification_channels WHERE org_id=$1 AND enabled)`, orgID).Scan(&exists); err != nil {
+		return false
 	}
-	var ack struct {
-		OK bool `json:"ok"`
-	}
-	if json.Unmarshal(raw, &ack) != nil || !ack.OK {
-		return errors.New("notification acknowledgement rejected")
-	}
-	return nil
+	return exists
 }
+
+type loadedChannel struct {
+	id   string
+	name string
+	kind string
+	cfg  channelSecretConfig
+}
+
+func (n *Notifier) loadOrgChannels(ctx context.Context, orgID string) ([]loadedChannel, error) {
+	out := []loadedChannel{}
+	if n.cfg.BotToken != "" && n.cfg.OrgID == orgID {
+		out = append(out, loadedChannel{
+			id:   "legacy-telegram",
+			name: "Telegram (static)",
+			kind: ChannelTelegram,
+			cfg: channelSecretConfig{
+				BotToken:  n.cfg.BotToken,
+				ChatID:    n.cfg.ChatID,
+				APIOrigin: n.cfg.TestOrigin,
+			},
+		})
+	}
+	rows, err := n.service.Store.Pool.Query(ctx, `SELECT id::text,name,kind,config_ciphertext FROM mcpguard.notification_channels WHERE org_id=$1 AND enabled ORDER BY created_at ASC,id ASC LIMIT 50`, orgID)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name, kind string
+		var cipher []byte
+		if err := rows.Scan(&id, &name, &kind, &cipher); err != nil {
+			return out, err
+		}
+		plain, err := n.service.Store.Vault.Open(cipher, channelVaultBinding(orgID, id))
+		if err != nil {
+			continue
+		}
+		var cfg channelSecretConfig
+		if json.Unmarshal(plain, &cfg) != nil {
+			continue
+		}
+		out = append(out, loadedChannel{id: id, name: name, kind: kind, cfg: cfg})
+	}
+	return out, rows.Err()
+}
+
+func (n *Notifier) sendAll(ctx context.Context, orgID string, notice ApprovalNotice) (bool, string) {
+	channels, err := n.loadOrgChannels(ctx, orgID)
+	if err != nil || len(channels) == 0 {
+		return false, "no enabled notification channels"
+	}
+	succeeded := 0
+	var errs []string
+	now := time.Now()
+	for _, ch := range channels {
+		sendCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := deliverToChannel(sendCtx, n.client, ch.kind, ch.cfg, notice, now)
+		cancel()
+		if err == nil {
+			succeeded++
+		} else {
+			errs = append(errs, ch.kind+":"+err.Error())
+		}
+	}
+	errSummary := strings.Join(errs, "; ")
+	if len(errSummary) > 240 {
+		errSummary = errSummary[:240]
+	}
+	return succeeded > 0, errSummary
+}
+
 func (n *Notifier) Deliver(ctx context.Context) error {
-	if !n.Configured() {
+	if n == nil || n.service == nil || n.service.Store == nil {
 		return nil
 	}
-	_, e := n.service.Store.Pool.Exec(ctx, `UPDATE mcpguard.notification_outbox o SET state=CASE WHEN o.attempts>=5 THEN 'FAILED' ELSE 'SUPERSEDED' END FROM mcpguard.managed_actions a WHERE (a.org_id,a.id)=(o.org_id,o.action_id) AND o.org_id=$1 AND o.state IN ('PENDING','SENDING') AND ((o.state='SENDING' AND o.lease_until<clock_timestamp() AND o.attempts>=5) OR (a.state<>'PENDING_APPROVAL' OR a.expires_at<=clock_timestamp()))`, n.cfg.OrgID)
+	staticOrg := ""
+	if n.cfg.BotToken != "" {
+		staticOrg = n.cfg.OrgID
+	}
+	// Mark expired/superseded or exhausted outbox rows for any org with active channels or static Telegram config.
+	_, e := n.service.Store.Pool.Exec(ctx, `UPDATE mcpguard.notification_outbox o SET state=CASE WHEN o.attempts>=5 THEN 'FAILED' ELSE 'SUPERSEDED' END FROM mcpguard.managed_actions a WHERE (a.org_id,a.id)=(o.org_id,o.action_id) AND o.state IN ('PENDING','SENDING') AND ((o.org_id::text=$1 AND $1<>'') OR EXISTS(SELECT 1 FROM mcpguard.notification_channels ch WHERE ch.org_id=o.org_id AND ch.enabled)) AND ((o.state='SENDING' AND o.lease_until<clock_timestamp() AND o.attempts>=5) OR (a.state<>'PENDING_APPROVAL' OR a.expires_at<=clock_timestamp()))`, staticOrg)
 	if e != nil {
 		return e
 	}
 	// No execution work is performed by this worker, only safe notifications.
-	var org, id, actionID string
+	var org, id, actionID, toolName, resourceName, requesterName string
 	var attempts int
-	e = n.service.Store.Pool.QueryRow(ctx, `WITH candidate AS (SELECT o.org_id,o.id FROM mcpguard.notification_outbox o JOIN mcpguard.managed_actions a ON (a.org_id,a.id)=(o.org_id,o.action_id) WHERE o.org_id=$1 AND ((o.state='PENDING' AND o.next_at<=clock_timestamp()) OR (o.state='SENDING' AND o.lease_until<clock_timestamp())) AND o.attempts<5 AND a.state='PENDING_APPROVAL' AND a.expires_at>clock_timestamp() ORDER BY o.next_at FOR UPDATE OF o SKIP LOCKED LIMIT 1) UPDATE mcpguard.notification_outbox o SET state='SENDING',attempts=attempts+1,lease_until=clock_timestamp()+interval '15 seconds' FROM candidate c WHERE (o.org_id,o.id)=(c.org_id,c.id) RETURNING o.org_id::text,o.id::text,o.action_id::text,o.attempts`, n.cfg.OrgID).Scan(&org, &id, &actionID, &attempts)
+	var expiresAt time.Time
+	e = n.service.Store.Pool.QueryRow(ctx, `WITH candidate AS (SELECT o.org_id,o.id,a.tool_name,a.resource_name,coalesce(p.display_name,'') AS requester_name,a.expires_at FROM mcpguard.notification_outbox o JOIN mcpguard.managed_actions a ON (a.org_id,a.id)=(o.org_id,o.action_id) LEFT JOIN mcpguard.principals p ON (p.org_id,p.id)=(a.org_id,a.principal_id) WHERE ((o.org_id::text=$1 AND $1<>'') OR EXISTS(SELECT 1 FROM mcpguard.notification_channels ch WHERE ch.org_id=o.org_id AND ch.enabled)) AND ((o.state='PENDING' AND o.next_at<=clock_timestamp()) OR (o.state='SENDING' AND o.lease_until<clock_timestamp())) AND o.attempts<5 AND a.state='PENDING_APPROVAL' AND a.expires_at>clock_timestamp() ORDER BY o.next_at FOR UPDATE OF o SKIP LOCKED LIMIT 1) UPDATE mcpguard.notification_outbox o SET state='SENDING',attempts=attempts+1,lease_until=clock_timestamp()+interval '15 seconds' FROM candidate c WHERE (o.org_id,o.id)=(c.org_id,c.id) RETURNING o.org_id::text,o.id::text,o.action_id::text,o.attempts,c.tool_name,c.resource_name,c.requester_name,c.expires_at`, staticOrg).Scan(&org, &id, &actionID, &attempts, &toolName, &resourceName, &requesterName, &expiresAt)
 	if e != nil {
 		if errors.Is(e, pgx.ErrNoRows) {
 			return nil
 		}
 		return e
 	}
-	sendCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	delivery := n.send(sendCtx, actionID)
-	cancel()
+	ok, errSummary := n.sendAll(ctx, org, ApprovalNotice{
+		Event:      "APPROVAL_REQUIRED",
+		ActionID:   actionID,
+		ToolName:   toolName,
+		Resource:   resourceName,
+		Requester:  requesterName,
+		ExpiresAt:  expiresAt,
+		ConsoleURL: n.service.Origin + "/web/#action=" + actionID,
+	})
 	state := "SENT"
-	if delivery != nil {
+	if !ok {
 		state = "PENDING"
 		if attempts >= 5 {
 			state = "FAILED"
@@ -108,6 +185,6 @@ func (n *Notifier) Deliver(ctx context.Context) error {
 	}
 	finish, done := context.WithTimeout(context.Background(), 2*time.Second)
 	defer done()
-	_, e = n.service.Store.Pool.Exec(finish, `UPDATE mcpguard.notification_outbox SET state=$3,next_at=clock_timestamp()+make_interval(secs=>$4),lease_until=NULL WHERE org_id=$1 AND id=$2 AND state='SENDING' AND attempts=$5`, org, id, state, 1<<attempts, attempts)
+	_, e = n.service.Store.Pool.Exec(finish, `UPDATE mcpguard.notification_outbox SET state=$3,next_at=clock_timestamp()+make_interval(secs=>$4),lease_until=NULL,last_error=$6 WHERE org_id=$1 AND id=$2 AND state='SENDING' AND attempts=$5`, org, id, state, 1<<attempts, attempts, errSummary)
 	return e
 }

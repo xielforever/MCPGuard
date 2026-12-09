@@ -84,3 +84,5 @@ body[data-nav=compact] .nav-item:hover span, body[data-nav=compact] .nav-item:fo
 .secret-reveal-row { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--mg-color-separator); border-radius: var(--mg-radius-sm, 6px); background: var(--mg-color-surface-subtle, rgba(255,255,255,0.03)); }
 .secret-reveal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .secret-value { display: block; word-break: break-all; user-select: all; font-size: 0.88rem; }
+.nav-badge { font-style: normal; margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--mg-color-danger, #c43c35); color: #fff; font-size: 0.72rem; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+body[data-nav=compact] .nav-badge { position: absolute; top: 4px; right: 4px; margin-left: 0; min-width: 16px; height: 16px; padding: 0 4px; font-size: 0.65rem; }
