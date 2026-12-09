@@ -22,3 +22,7 @@ GRANT UPDATE(revision,enabled,test_status,tested_at) ON mcpguard.connectors TO m
 GRANT SELECT,INSERT,DELETE ON mcpguard.connector_group_grants TO mcpguard_app;
 GRANT DELETE ON mcpguard.connector_grants TO mcpguard_app;
 GRANT UPDATE(config_ciphertext,probe_code,archived_at) ON mcpguard.connectors TO mcpguard_app;
+
+GRANT INSERT ON mcpguard.principals TO mcpguard_app;
+GRANT UPDATE(display_name,token_hash,expires_at) ON mcpguard.principals TO mcpguard_app;
+GRANT SELECT,INSERT,UPDATE,DELETE ON mcpguard.console_logins TO mcpguard_app;
