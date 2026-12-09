@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -118,29 +120,57 @@ func (n *Notifier) loadOrgChannels(ctx context.Context, orgID string) ([]loadedC
 	return out, rows.Err()
 }
 
+const maxConcurrentChannelDeliveries = 8
+
+func fanOutDeliver(ctx context.Context, client *http.Client, channels []loadedChannel, notice ApprovalNotice, now time.Time) (bool, string) {
+	if len(channels) == 0 {
+		return false, "no enabled notification channels"
+	}
+	var succeeded atomic.Int32
+	errs := make([]string, len(channels))
+	sem := make(chan struct{}, maxConcurrentChannelDeliveries)
+	var wg sync.WaitGroup
+	for i, ch := range channels {
+		wg.Add(1)
+		go func(idx int, target loadedChannel) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				errs[idx] = target.kind + ":context canceled"
+				return
+			}
+			sendCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			err := deliverToChannel(sendCtx, client, target.kind, target.cfg, notice, now)
+			cancel()
+			if err == nil {
+				succeeded.Add(1)
+			} else {
+				errs[idx] = target.kind + ":" + err.Error()
+			}
+		}(i, ch)
+	}
+	wg.Wait()
+	var compact []string
+	for _, e := range errs {
+		if e != "" {
+			compact = append(compact, e)
+		}
+	}
+	errSummary := strings.Join(compact, "; ")
+	if len(errSummary) > 240 {
+		errSummary = errSummary[:240]
+	}
+	return succeeded.Load() > 0, errSummary
+}
+
 func (n *Notifier) sendAll(ctx context.Context, orgID string, notice ApprovalNotice) (bool, string) {
 	channels, err := n.loadOrgChannels(ctx, orgID)
 	if err != nil || len(channels) == 0 {
 		return false, "no enabled notification channels"
 	}
-	succeeded := 0
-	var errs []string
-	now := time.Now()
-	for _, ch := range channels {
-		sendCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		err := deliverToChannel(sendCtx, n.client, ch.kind, ch.cfg, notice, now)
-		cancel()
-		if err == nil {
-			succeeded++
-		} else {
-			errs = append(errs, ch.kind+":"+err.Error())
-		}
-	}
-	errSummary := strings.Join(errs, "; ")
-	if len(errSummary) > 240 {
-		errSummary = errSummary[:240]
-	}
-	return succeeded > 0, errSummary
+	return fanOutDeliver(ctx, n.client, channels, notice, time.Now())
 }
 
 func (n *Notifier) Deliver(ctx context.Context) error {

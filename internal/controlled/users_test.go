@@ -49,3 +49,18 @@ func TestConsoleUsernamePattern(t *testing.T) {
 		}
 	}
 }
+
+func TestRevisionMatchesRequiresNonEmptyQuotedMatch(t *testing.T) {
+	if revisionMatches("", 1) {
+		t.Fatal("empty If-Match must not match")
+	}
+	if revisionMatches("1", 1) {
+		t.Fatal("unquoted If-Match must not match")
+	}
+	if revisionMatches(`"2"`, 1) {
+		t.Fatal("mismatched revision must not match")
+	}
+	if !revisionMatches(`"1"`, 1) {
+		t.Fatal("exact quoted revision should match")
+	}
+}

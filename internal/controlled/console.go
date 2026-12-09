@@ -229,8 +229,8 @@ func (c *Console) login(w http.ResponseWriter, r *http.Request) {
 	password := text(v, "password")
 	ctx, done := context.WithTimeout(r.Context(), 2*time.Second)
 	defer done()
-	orgID, principalID, ok := c.authenticateDBLogin(ctx, username, password)
-	if !ok {
+	orgID, principalID, ok, handled := c.authenticateDBLogin(ctx, username, password)
+	if !ok && !handled {
 		if len(password) < 32 {
 			http.Error(w, "Login failed", 401)
 			return
@@ -245,6 +245,9 @@ func (c *Console) login(w http.ResponseWriter, r *http.Request) {
 				principalID = l.PrincipalID
 				ok = true
 			}
+		}
+		if ok && c.hasDBLoginForPrincipal(ctx, orgID, principalID) {
+			ok = false
 		}
 	}
 	if !ok {
