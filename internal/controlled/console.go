@@ -221,27 +221,37 @@ func (c *Console) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, e := readObject(w, r)
-	if e != nil || !exact(v, "username", "password") || len(text(v, "password")) < 32 {
+	if e != nil || !exact(v, "username", "password") {
 		http.Error(w, "Login failed", 401)
 		return
 	}
-	hash := sha256.Sum256([]byte(text(v, "password")))
-	encoded := hex.EncodeToString(hash[:])
-	var selected *Login
-	for i := range c.Logins {
-		l := &c.Logins[i]
-		match := subtle.ConstantTimeCompare([]byte(l.PasswordHash), []byte(encoded))
-		if l.Username == text(v, "username") && match == 1 {
-			selected = l
-		}
-	}
-	if selected == nil {
-		http.Error(w, "Login failed", 401)
-		return
-	}
+	username := text(v, "username")
+	password := text(v, "password")
 	ctx, done := context.WithTimeout(r.Context(), 2*time.Second)
 	defer done()
-	p, e := c.Service.Store.OAuthPrincipal(ctx, selected.OrgID, selected.PrincipalID)
+	orgID, principalID, ok := c.authenticateDBLogin(ctx, username, password)
+	if !ok {
+		if len(password) < 32 {
+			http.Error(w, "Login failed", 401)
+			return
+		}
+		hash := sha256.Sum256([]byte(password))
+		encoded := hex.EncodeToString(hash[:])
+		for i := range c.Logins {
+			l := &c.Logins[i]
+			match := subtle.ConstantTimeCompare([]byte(l.PasswordHash), []byte(encoded))
+			if l.Username == username && match == 1 {
+				orgID = l.OrgID
+				principalID = l.PrincipalID
+				ok = true
+			}
+		}
+	}
+	if !ok {
+		http.Error(w, "Login failed", 401)
+		return
+	}
+	p, e := c.Service.Store.OAuthPrincipal(ctx, orgID, principalID)
 	if e != nil {
 		http.Error(w, "Login failed", 401)
 		return
@@ -370,6 +380,9 @@ func (c *Console) serveAPI(w http.ResponseWriter, r *http.Request) {
 			jsonReply(w, out)
 			return
 		}
+	}
+	if c.handleUsersAPI(w, r.WithContext(ctx), p, cookie.Value, path) {
+		return
 	}
 	if path == "config" && r.Method == "PATCH" {
 		v, e := readObject(w, r)
@@ -537,7 +550,11 @@ func (s *Service) Snapshot(ctx context.Context, p metadata.Principal) (map[strin
 		return nil, e
 	}
 	admin := s.isAdmin(ctx, tx, p)
-	out := map[string]any{"principalId": p.ID, "scopeId": p.ScopeID, "admin": admin, "revision": strconv.FormatInt(revision, 10), "sso": "PENDING_PROVIDER_SELECTION"}
+	var hasDBLogin bool
+	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mcpguard.console_logins WHERE org_id=$1 AND principal_id=$2 AND enabled)`, p.OrgID, p.ID).Scan(&hasDBLogin); e != nil {
+		return nil, e
+	}
+	out := map[string]any{"principalId": p.ID, "scopeId": p.ScopeID, "admin": admin, "revision": strconv.FormatInt(revision, 10), "sso": "PENDING_PROVIDER_SELECTION", "hasDbConsoleLogin": hasDBLogin}
 	resources := []any{}
 	rows, e := tx.Query(ctx, `SELECT name,id::text,enabled FROM mcpguard.control_resources WHERE org_id=$1 ORDER BY name`, p.OrgID)
 	if e != nil {
@@ -586,7 +603,7 @@ func (s *Service) Snapshot(ctx context.Context, p metadata.Principal) (map[strin
 			"groupMembers":   `SELECT json_build_object('groupId',group_id,'principalId',principal_id) FROM mcpguard.group_members WHERE org_id=$1 ORDER BY group_id,principal_id LIMIT 100`,
 			"groupGrants":    `SELECT json_build_object('groupId',group_id,'toolName',tool_name,'allowed',allowed) FROM mcpguard.group_tool_grants WHERE org_id=$1 ORDER BY group_id,tool_name LIMIT 100`,
 			"groupReviewers": `SELECT json_build_object('groupId',group_id,'resource',resource_name,'allowed',allowed) FROM mcpguard.group_reviewer_grants WHERE org_id=$1 ORDER BY group_id,resource_name LIMIT 100`,
-			"users":          `SELECT json_build_object('id',p.id,'name',p.display_name,'enabled',p.enabled,'canRead',p.can_read,'scopeId',p.scope_id,'admin',coalesce(m.is_admin,false)) FROM mcpguard.principals p LEFT JOIN mcpguard.control_members m ON (m.org_id,m.principal_id)=(p.org_id,p.id) WHERE p.org_id=$1 ORDER BY p.id LIMIT 100`,
+			"users":          `SELECT json_build_object('id',p.id,'name',p.display_name,'enabled',p.enabled,'canRead',p.can_read,'scopeId',p.scope_id,'admin',coalesce(m.is_admin,false),'expiresAt',p.expires_at,'consoleUsername',coalesce(cl.username,''),'hasConsoleLogin',coalesce(cl.enabled,false)) FROM mcpguard.principals p LEFT JOIN mcpguard.control_members m ON (m.org_id,m.principal_id)=(p.org_id,p.id) LEFT JOIN mcpguard.console_logins cl ON (cl.org_id,cl.principal_id)=(p.org_id,p.id) WHERE p.org_id=$1 ORDER BY p.id LIMIT 100`,
 			"rules":          `SELECT json_build_object('id',id,'toolName',tool_name,'effect',effect,'pattern',pattern,'enabled',enabled) FROM mcpguard.control_rules WHERE org_id=$1 ORDER BY id LIMIT 100`,
 			"grants":         `SELECT json_build_object('principalId',principal_id,'toolName',tool_name,'allowed',allowed) FROM mcpguard.tool_grants WHERE org_id=$1 ORDER BY principal_id,tool_name LIMIT 100`,
 			"reviewers":      `SELECT json_build_object('principalId',principal_id,'resource',resource_name,'allowed',allowed) FROM mcpguard.reviewer_grants WHERE org_id=$1 ORDER BY principal_id,resource_name LIMIT 100`,
