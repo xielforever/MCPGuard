@@ -26,3 +26,4 @@ GRANT UPDATE(config_ciphertext,probe_code,archived_at) ON mcpguard.connectors TO
 GRANT INSERT ON mcpguard.principals TO mcpguard_app;
 GRANT UPDATE(display_name,token_hash,expires_at) ON mcpguard.principals TO mcpguard_app;
 GRANT SELECT,INSERT,UPDATE,DELETE ON mcpguard.console_logins TO mcpguard_app;
+GRANT SELECT,INSERT,UPDATE,DELETE ON mcpguard.notification_channels TO mcpguard_app;

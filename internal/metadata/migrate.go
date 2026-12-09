@@ -38,9 +38,12 @@ var connectorLifecycleDDL string
 //go:embed migrations/010_user_management.sql
 var userManagementDDL string
 
+//go:embed migrations/011_notification_channels.sql
+var notificationChannelsDDL string
+
 var schema = pgmigration.Set{
 	Schema:  "mcpguard",
-	Scripts: []string{readSliceDDL, authorizationDDL, controlledDDL, groupAuthorizationDDL, jenkinsResourceDDL, connectorsDDL, mysqlConnectorsDDL, connectorProvidersDDL, connectorLifecycleDDL, userManagementDDL},
+	Scripts: []string{readSliceDDL, authorizationDDL, controlledDDL, groupAuthorizationDDL, jenkinsResourceDDL, connectorsDDL, mysqlConnectorsDDL, connectorProvidersDDL, connectorLifecycleDDL, userManagementDDL, notificationChannelsDDL},
 }
 
 func PlanMigration(ctx context.Context, dsn string) (pgmigration.Plan, error) {
